@@ -166,6 +166,8 @@ export function setupKeyboard(
 	}
 
 	const soft = matchMedia('(pointer: coarse)').matches;
+	/** The phone's keyboard is locked to capitals. */
+	let locked = false;
 	/** Whether the text of this key arrives as input too, so the key itself must not type
 	 * it. iPhones announce a single character picked from their Chinese keyboard, or its
 	 * punctuation, as a key as well and insert it whether or not that is prevented; keys
@@ -173,11 +175,24 @@ export function setupKeyboard(
 	function comesAsInput(e: KeyboardEvent) {
 		if (e.ctrlKey || e.metaKey || e.altKey) return false;
 		if (e.keyCode === 229) return e.key === 'Enter' || [...e.key].length === 1;
-		return soft && [...e.key].length === 1 && e.key > '~';
+		// Letters are left to the phone too: its shift key goes back after one only if that
+		// one wasn't prevented.
+		return soft && [...e.key].length === 1 && /[^ -~]|[a-z]/i.test(e.key);
 	}
+	/** Phones announce their keyboard's own shift key: down when it is switched on, up only
+	 * when it is tapped off again. It must neither be prevented, which leaves the keyboard
+	 * as it was, nor be held on the desktop. The characters come in the right case. */
+	const isShift = (e: KeyboardEvent) =>
+		soft && (e.key === 'Shift' || e.key === 'CapsLock');
+	/** With a real keyboard, what shift does to keys that aren't characters. */
+	const SHIFTED = /^(Arrow|Home$|End$|Page|Tab$|Insert$|Delete$|F\d)/;
 	function onKeyDown(e: KeyboardEvent) {
 		if (e.isComposing) return;
 		onInteract();
+		if (isShift(e)) {
+			if (e.key === 'CapsLock') locked = true;
+			return;
+		}
 		if (comesAsInput(e)) return;
 		const ks = keysymOf(e);
 		if (!ks) return;
@@ -203,6 +218,10 @@ export function setupKeyboard(
 			return;
 		}
 		e.preventDefault();
+		if (soft && e.shiftKey && SHIFTED.test(e.key)) {
+			chord(ks, ['shift']);
+			return;
+		}
 		if (sticky.size && !/^(Shift|Control|Alt|Meta|OS)/.test(e.code)) {
 			chord(ks, []);
 			return;
@@ -222,6 +241,10 @@ export function setupKeyboard(
 		else press(e.code, ks);
 	}
 	function onKeyUp(e: KeyboardEvent) {
+		if (isShift(e)) {
+			if (e.key === 'CapsLock') locked = false;
+			return;
+		}
 		e.preventDefault();
 		if (pendingPaste && pendingPaste.code === e.code) flushPaste();
 		release(e.code);
@@ -364,7 +387,10 @@ export function setupKeyboard(
 			ie.inputType === 'insertParagraph'
 		)
 			chord(XK_RETURN, []);
-		rest();
+		// Putting the caret back may end the lock. A small letter says it is over, however
+		// that came about.
+		if (locked && ie.data && /[a-z]/.test(ie.data)) locked = false;
+		if (!locked) rest();
 	});
 
 	// IME candidate window follows the hidden textarea, so keep the textarea

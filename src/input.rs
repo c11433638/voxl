@@ -65,6 +65,14 @@ const SAFE_SCRATCH: &[u8] = &[
 ];
 
 const SHIFT_L: u32 = 0xffe1;
+const CAPS_LOCK: u32 = 0xffe5;
+
+/// Whether a key's two keysyms are a small letter and its capital.
+fn is_case_pair(plain: u32, shifted: u32) -> bool {
+    keysym_char(plain)
+        .zip(keysym_char(shifted))
+        .is_some_and(|(a, b)| a != b && a.to_uppercase().eq([b]))
+}
 
 /// Typing text: spare keys remapped at once, how long toolkits get to take in a new
 /// mapping (and the keys typed with the last one), and more per key.
@@ -307,6 +315,25 @@ impl Injector {
             .xtest_fake_input(ty, detail, x11rb::CURRENT_TIME, self.root, x, y, 0);
     }
 
+    fn tap(&self, kc: u8) {
+        self.fake(xproto::KEY_PRESS_EVENT, kc, 0, 0);
+        self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
+    }
+
+    fn caps_lock(&self) -> bool {
+        let state = self.conn.query_pointer(self.root).ok();
+        state
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|p| u16::from(p.mask) & u16::from(xproto::KeyButMask::LOCK) != 0)
+    }
+
+    /// Whether Control, Alt, Meta or Super is down.
+    fn shortcut_held(&self) -> bool {
+        self.pressed
+            .keys()
+            .any(|k| (0xffe3..=0xffe4).contains(k) || (0xffe7..=0xffec).contains(k))
+    }
+
     fn resolve(&mut self, keysym: u32) -> (u8, ShiftFix) {
         let want_level = if self.shift_down > 0 { 1 } else { 0 };
         if let Some(&(kc, lvl)) = self.lookup.get(&keysym) {
@@ -314,6 +341,16 @@ impl Injector {
             let l0 = row[0];
             let l1 = if row.len() > 1 { row[1] } else { 0 };
             let shift_neutral = l1 == 0 || l0 == l1 || (0xfd00..0x10000).contains(&keysym);
+            let mut lvl = lvl;
+            if is_case_pair(l0, l1) && self.caps_lock() {
+                if self.shortcut_held() {
+                    // The letter's case comes from the lock; Shift is down only if held.
+                    return (kc, ShiftFix::None);
+                }
+                // The lock swaps the cases. Viewers send characters as they are meant, and
+                // may have switched it on without knowing, or long ago.
+                lvl = 1 - lvl;
+            }
             if lvl == want_level || shift_neutral {
                 return (kc, ShiftFix::None);
             }
@@ -325,6 +362,11 @@ impl Injector {
                     ShiftFix::Lift
                 },
             );
+        }
+        // The lock would make capitals of small letters on spare keycodes; type_text copes.
+        let small = keysym_char(keysym).is_some_and(char::is_lowercase);
+        if small && self.caps_lock() && !self.shortcut_held() {
+            return (0, ShiftFix::None);
         }
         if let Some((kc, t)) = self.scratch_map.get_mut(&keysym) {
             *t = Instant::now();
@@ -412,6 +454,18 @@ impl Injector {
         for &kc in &held {
             self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
         }
+        // So would the lock: off for the moment.
+        let lock = self
+            .lookup
+            .get(&CAPS_LOCK)
+            .filter(|_| self.caps_lock())
+            .map(|&(kc, _)| kc);
+        if let Some(kc) = lock {
+            if self.pressed.remove(&CAPS_LOCK).is_some() {
+                self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
+            }
+            self.tap(kc);
+        }
         let text: Vec<char> = text
             .replace("\r\n", "\n")
             .replace('\r', "\n")
@@ -439,8 +493,7 @@ impl Injector {
             std::thread::sleep(TEXT_SETTLE);
             for c in &rest[..n] {
                 let kc = keys[batch.iter().position(|b| b == c).unwrap()].0;
-                self.fake(xproto::KEY_PRESS_EVENT, kc, 0, 0);
-                self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
+                self.tap(kc);
             }
             let _ = self.conn.sync();
             std::thread::sleep(TEXT_SETTLE + TEXT_KEY * n as u32);
@@ -448,6 +501,9 @@ impl Injector {
         }
         for (kc, row) in &keys {
             let _ = self.conn.change_keyboard_mapping(1, *kc, per as u8, row);
+        }
+        if let Some(kc) = lock {
+            self.tap(kc);
         }
         for &kc in &held {
             self.fake(xproto::KEY_PRESS_EVENT, kc, 0, 0);
