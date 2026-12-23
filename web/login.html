@@ -58,9 +58,25 @@
 				margin: 0;
 				color: #ff9a9a;
 			}
+			/* iPhones blur the top of an installed app unless something fixed there has a
+			   colour, which the status bar then takes. This has one but paints nothing.
+			   It must span the width and be over 10px high. */
+			#status-strip {
+				position: fixed;
+				top: 0;
+				left: 0;
+				right: 0;
+				height: 11px;
+				z-index: 2147483647;
+				pointer-events: none;
+				background-color: #14181f;
+				-webkit-background-clip: text;
+				background-clip: text;
+			}
 		</style>
 	</head>
 	<body>
+		<div id="status-strip" aria-hidden="true"></div>
 		<form method="post" action="login">
 			<h1>登录远程桌面</h1>
 			<label

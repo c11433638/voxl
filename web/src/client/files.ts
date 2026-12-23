@@ -436,7 +436,10 @@ export function createFiles(app: App) {
 			b.type = 'button';
 			b.className = 'f-cancel';
 			b.textContent = '取消';
-			b.addEventListener('click', () => stop.abort());
+			b.addEventListener('click', () => {
+				stop.abort();
+				row.remove();
+			});
 			row.querySelector('.f-up-top')!.append(b);
 		}
 		void pump();
@@ -511,6 +514,7 @@ export function createFiles(app: App) {
 					bar.style.width = `${pct}%`;
 					status(u.row, `${Math.floor(pct)}%,共 ${size(u.f.size)}`);
 				},
+				waiting: () => status(u.row, '网络中断,正在重连…'),
 			});
 			ok = true;
 			receipt = d.dropReceipt;
@@ -528,7 +532,8 @@ export function createFiles(app: App) {
 			if (u.dir === cwd) load(cwd, true);
 		} catch (e) {
 			if (g) g.failed++;
-			else status(u.row, e instanceof Error ? e.message : '上传失败', 'err');
+			else if (!u.stop.signal.aborted)
+				status(u.row, e instanceof Error ? e.message : '上传失败', 'err');
 		}
 		if (g) groupFinished(g, u.dir);
 		if (u.batch) {

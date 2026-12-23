@@ -258,6 +258,13 @@ fn build(cfg: &VideoConfig, hub: &Arc<Hub>) -> Result<Pipeline, String> {
     })
 }
 
+/// How much later than usual (ms) frames may arrive on a path with this round trip before
+/// that means queueing: a packet sent again costs a round trip, and long paths, often
+/// wireless at the end, vary more. Stopping or saving on the picture then helps nobody.
+fn slack(rtt: f64) -> f64 {
+    (rtt * 0.4).clamp(30.0, 120.0)
+}
+
 fn flow_ok(hub: &Hub, interval_ms: f64) -> bool {
     for c in hub.video_clients() {
         let (n, age) = c.backlog();
@@ -268,9 +275,9 @@ fn flow_ok(hub: &Hub, interval_ms: f64) -> bool {
             0 => 40,
             r => r,
         } as f64;
-        // Enough frames in flight to cover one RTT plus decode, but never more than ~rtt+120ms of queue.
+        // Enough frames in flight to cover one RTT plus decode, but not much more.
         let max_n = (((rtt + 40.0) / interval_ms).ceil() as usize + 2).clamp(3, 40);
-        let max_age = rtt as u128 + 120;
+        let max_age = (rtt + 90.0 + slack(rtt) * 2.0) as u128;
         if age > 4000 {
             // Stalled client (hidden tab, dead socket): stop letting it gate everyone.
             log::warn!(
@@ -351,14 +358,15 @@ impl RateCtl {
                 0 => 40,
                 r => r,
             } as f64;
-            if q > 30.0 || age as f64 > rtt + 80.0 {
+            let slack = slack(rtt);
+            if q > slack || age as f64 > rtt + 50.0 + slack * 1.5 {
                 congested = true;
                 let r = c.delivered.lock().rate_bps / 1000.0;
                 if r > 0.0 {
                     rate = rate.min(r);
                 }
             }
-            if q > 15.0 {
+            if q > slack / 2.0 {
                 clear = false;
             }
             delivered = delivered.max(c.delivered.lock().rate_bps / 1000.0);

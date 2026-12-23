@@ -184,7 +184,9 @@ pub fn router(state: AppState) -> Router {
         .route("/files/download", get(files::download))
         .route(
             "/files/upload",
-            axum::routing::put(files::upload).delete(files::cancel_upload),
+            axum::routing::put(files::upload)
+                .get(files::upload_state)
+                .delete(files::cancel_upload),
         )
         .with_state(state.files.clone());
     use crate::record;
@@ -269,9 +271,60 @@ async fn stats(State(s): State<AppState>) -> Response {
         .into_response()
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(s): State<AppState>) -> Response {
+/// `/ws?sound=1` is a viewer's second connection, for nothing but the sound: on the first
+/// one that would wait behind the picture whenever the network is slower than it.
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    State(s): State<AppState>,
+) -> Response {
+    let sound = q.get("sound").is_some_and(|v| v == "1");
     ws.max_message_size(64 << 20)
-        .on_upgrade(move |socket| handle_socket(socket, s))
+        .on_upgrade(move |socket| async move {
+            if sound {
+                handle_sound(socket, s).await;
+            } else {
+                handle_socket(socket, s).await;
+            }
+        })
+}
+
+/// Sound that waited longer than this many frames (20 ms each) is not worth sending.
+const SOUND_BACKLOG: usize = 60;
+
+async fn handle_sound(socket: WebSocket, s: AppState) {
+    use futures_util::{SinkExt, StreamExt};
+    let (mut sink, mut stream) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
+    let client = s.hub.add_client(tx);
+    let writer = tokio::spawn(async move {
+        while let Some(m) = rx.recv().await {
+            // Every client gets the news about the desktop; here only the sound counts.
+            let Out::Bin(b) = m else { continue };
+            // The empty message, which announces silence, always goes out.
+            if b.first() != Some(&0x02) || (b.len() > 1 && rx.len() > SOUND_BACKLOG) {
+                continue;
+            }
+            if sink.send(Message::Binary(b)).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut rtts = Default::default();
+    while let Some(Ok(msg)) = stream.next().await {
+        match msg {
+            Message::Text(t) => {
+                let t = t.as_str();
+                if t.starts_with("au,") || t.starts_with("so,") {
+                    handle_text(&s, &client, t, &mut rtts);
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    writer.abort();
+    s.hub.remove_client(client.id);
 }
 
 async fn handle_socket(socket: WebSocket, s: AppState) {
@@ -389,7 +442,7 @@ fn send_input(hub: &Hub, client: &Client, event: InputEvent) {
 /// Commands a --read-only viewer may send: acks, video and audio on/off, keyframe
 /// requests and ping replies. Everything else acts on the desktop (input, clipboard,
 /// microphone, resizing) and is dropped. The web client keeps the same list.
-const READ_ONLY_COMMANDS: &[&str] = &["a", "v", "au", "kf", "po"];
+const READ_ONLY_COMMANDS: &[&str] = &["a", "v", "au", "so", "kf", "po"];
 
 fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collections::VecDeque<u32>) {
     let (cmd, rest) = t.split_once(',').unwrap_or((t, ""));
@@ -529,6 +582,13 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
             s.hub.wake();
         }
         "au" => c.audio.store(rest == "1" && s.audio, Ordering::Relaxed),
+        // so,gaps,ms: how often the sound broke off in the last seconds, and how much of it
+        // the viewer keeps back now.
+        "so" => {
+            if let (Some(gaps), Some(ms)) = (num::<u32>(&mut it), num::<u32>(&mut it)) {
+                log::info!("client {}: {gaps} gaps in the sound, buffer {ms} ms", c.id);
+            }
+        }
         "mi" => {
             if let Some(tx) = &s.mic {
                 let _ = tx.send(if rest == "1" {

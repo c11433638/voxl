@@ -108,6 +108,8 @@ export const cmd = {
 		`set,${JSON.stringify(change)}`,
 	video: (on: boolean) => `v,${on ? 1 : 0}`,
 	audio: (on: boolean) => `au,${on ? 1 : 0}`,
+	/** How the sound played, for the server's log. */
+	sound: (r: SoundReport) => `so,${r.gaps},${r.ms}`,
 	mic: (on: boolean) => `mi,${on ? 1 : 0}`,
 	/** Ask for a desktop of this size (dynamic resolution). */
 	resize: (w: number, h: number) => `sz,${w},${h}`,
@@ -180,7 +182,13 @@ export type ToWorker =
 	| { t: 'connect'; on: boolean }
 	| { t: 'audioPort'; port: MessagePort };
 
-/** Worker -> desktop audio worklet: one decoded chunk, planar. */
+/** Desktop audio worklet -> worker: gaps in the last seconds, and how much sound it keeps
+ * back now (ms). */
+export interface SoundReport {
+	gaps: number;
+	ms: number;
+}
+/** Worker -> desktop audio worklet: one decoded chunk, planar; null once it is silent. */
 export interface PcmChunk {
 	l: Float32Array;
 	r: Float32Array;

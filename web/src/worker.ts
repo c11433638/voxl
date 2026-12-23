@@ -5,6 +5,7 @@ import { Bin, cmd, parseVideoHeader, VIDEO_HEADER_BYTES } from './protocol';
 import type {
 	FromWorker,
 	PcmChunk,
+	SoundReport,
 	ServerMessage,
 	Stats,
 	Stripe,
@@ -23,6 +24,9 @@ let ctx: OffscreenCanvasRenderingContext2D | null = null;
 let audioDecoder: AudioDecoder | null = null;
 let audioPort: MessagePort | null = null;
 let audioTs = 0;
+/** Sound comes over a connection of its own: on the other one it would wait behind the
+ * picture whenever that is more than the network takes at once. */
+let soundWs: WebSocket | null = null;
 let wantVideo = true;
 let wantAudio = false;
 let wantSocket = true;
@@ -89,10 +93,11 @@ function connect() {
 	sock.addEventListener('open', () => {
 		post({ t: 'status', s: 'open' });
 		send(cmd.video(wantVideo));
-		send(cmd.audio(wantAudio));
+		connectSound();
 	});
 	sock.addEventListener('close', () => {
 		post({ t: 'status', s: 'closed' });
+		soundWs?.close();
 		resetDecoder();
 		setTimeout(connect, 1000);
 	});
@@ -103,9 +108,6 @@ function connect() {
 			case Bin.Video:
 				onVideo(b);
 				break;
-			case Bin.Audio:
-				onAudio(b);
-				break;
 			case Bin.Cursor:
 				post({ t: 'cursor', buf: e.data }, [e.data]);
 				break;
@@ -113,6 +115,23 @@ function connect() {
 				post({ t: 'clipImage', buf: e.data }, [e.data]);
 				break;
 		}
+	});
+}
+
+function connectSound() {
+	if (!wantAudio || ws?.readyState !== WebSocket.OPEN) return;
+	if (soundWs && soundWs.readyState < WebSocket.CLOSING) return;
+	const u = new URL(url);
+	u.searchParams.set('sound', '1');
+	const sock = new WebSocket(u);
+	soundWs = sock;
+	sock.binaryType = 'arraybuffer';
+	sock.addEventListener('open', () => sock.send(cmd.audio(true)));
+	sock.addEventListener('close', () => setTimeout(connectSound, 1000));
+	sock.addEventListener('message', (e: MessageEvent<string | ArrayBuffer>) => {
+		if (typeof e.data === 'string') return;
+		const b = new Uint8Array(e.data);
+		if (b[0] === Bin.Audio) onAudio(b);
 	});
 }
 
@@ -344,6 +363,15 @@ function onVideo(b: Uint8Array) {
 function onAudio(b: Uint8Array) {
 	const port = audioPort;
 	if (!port || typeof AudioDecoder === 'undefined') return;
+	if (b.length < 2) {
+		// Silence from here on, once what is being decoded has been played.
+		if (audioDecoder?.state === 'configured')
+			audioDecoder.flush().then(
+				() => port.postMessage(null),
+				() => {}
+			);
+		return;
+	}
 	if (!audioDecoder) {
 		audioDecoder = new AudioDecoder({
 			output: (ad) => {
@@ -369,7 +397,7 @@ function onAudio(b: Uint8Array) {
 			numberOfChannels: 2,
 		});
 	}
-	audioTs += 10000;
+	audioTs += 20000;
 	try {
 		audioDecoder.decode(
 			new EncodedAudioChunk({
@@ -436,7 +464,12 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 		case 'audioPort':
 			audioPort = m.port;
 			wantAudio = true;
-			send(cmd.audio(true));
+			m.port.addEventListener('message', (r: MessageEvent<SoundReport>) => {
+				if (soundWs?.readyState === WebSocket.OPEN)
+					soundWs.send(cmd.sound(r.data));
+			});
+			m.port.start();
+			connectSound();
 			break;
 	}
 });

@@ -12,6 +12,8 @@ const ROWS = 5;
 const COLUMN_PX = 9.7;
 /** The caret goes back to the middle this long after it moved. */
 const REST_MS = 1200;
+/** A selection in here is by accident (a long press can make one), if it stays. */
+const SELECTED_MS = 250;
 /** A longer jump at once is the system putting the caret somewhere, not a finger. */
 const MAX_JUMP = 15;
 
@@ -26,6 +28,7 @@ export function setupCaret(
 	let at = 0;
 	let composing = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let selected: ReturnType<typeof setTimeout> | undefined;
 
 	function rest() {
 		clearTimeout(timer);
@@ -42,8 +45,13 @@ export function setupCaret(
 		for (let i = 0; i < times; i++) press(keysym);
 	}
 	function moved() {
-		if (composing || document.activeElement !== kbd || !kbd.dataset.soft)
-			return;
+		if (composing || document.activeElement !== kbd) return;
+		clearTimeout(selected);
+		if (kbd.selectionStart !== kbd.selectionEnd)
+			selected = setTimeout(() => {
+				if (!composing) rest();
+			}, SELECTED_MS);
+		if (!kbd.dataset.soft) return;
 		const to = kbd.selectionStart;
 		if (kbd.value !== filler || to !== kbd.selectionEnd || to === at) return;
 		const line = columns + 1;
@@ -59,6 +67,7 @@ export function setupCaret(
 	kbd.addEventListener('compositionstart', () => {
 		composing = true;
 		clearTimeout(timer);
+		clearTimeout(selected);
 	});
 	kbd.addEventListener('compositionend', () => {
 		composing = false;

@@ -16,7 +16,12 @@ export function createAudio(app: App) {
 		if (started || typeof AudioDecoder === 'undefined') return;
 		started = true;
 		try {
-			ac = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
+			// Phones need the longer buffer: they are busy showing the picture.
+			const phone = matchMedia('(pointer: coarse)').matches;
+			ac = new AudioContext({
+				latencyHint: phone ? 'balanced' : 'interactive',
+				sampleRate: 48000,
+			});
 			await ac.audioWorklet.addModule('audio.js');
 			const node = new AudioWorkletNode(ac, 'pcm-player', {
 				outputChannelCount: [2],

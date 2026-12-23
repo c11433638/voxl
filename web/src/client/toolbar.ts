@@ -1,4 +1,4 @@
-// Toolbar (top right on hover; bottom right and always visible on touch devices):
+// Toolbar (top right on hover; bottom right behind a handle, see handle.ts, on touch devices):
 // display picker, on-screen keyboard, trackpad mode, files, microphone and fullscreen
 // buttons.
 import { cmd } from '../protocol';
@@ -6,6 +6,7 @@ import type { Hello } from '../protocol';
 import type { App } from './app';
 import { keyboardIsUp, raiseKeyboard } from './autokeyboard';
 import { el } from './app';
+import { setupHandle } from './handle';
 
 /** localStorage key that remembers trackpad mode on this device. */
 const TRACKPAD_KEY = 'voxl-trackpad';
@@ -121,11 +122,12 @@ export function setupToolbar(
 		clearTimeout(hideTimer);
 		if (ms) hideTimer = setTimeout(() => tools.classList.remove('show'), ms);
 	}
-	// Touch devices keep the toolbar visible; mice reveal it near the top edge.
+	// Touch devices show the toolbar with its handle; mice reveal it near the top edge.
 	const touch = matchMedia('(pointer: coarse)').matches;
 	if (touch) {
 		tools.classList.add('touch');
 		show(0);
+		setupHandle(app, [kbBtn, fsBtn, el('files-btn')]);
 	} else
 		document.addEventListener('pointermove', (e) => {
 			if (

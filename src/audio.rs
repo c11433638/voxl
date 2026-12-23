@@ -1,4 +1,4 @@
-//! Desktop audio: PulseAudio monitor capture -> Opus (10 ms frames) -> clients.
+//! Desktop audio: PulseAudio monitor capture -> Opus (20 ms frames) -> clients.
 
 use crate::hub::{Hub, Out};
 use bytes::Bytes;
@@ -56,7 +56,7 @@ extern "C" {
 }
 
 const RATE: u32 = 48000;
-const FRAME: usize = 480;
+const FRAME: usize = 960;
 
 pub fn spawn(device: String, bitrate: i32, hub: Arc<Hub>) {
     std::thread::Builder::new()
@@ -79,7 +79,7 @@ pub fn spawn(device: String, bitrate: i32, hub: Arc<Hub>) {
             };
             let frag = (FRAME * 4) as u32;
             let attr = PaBufferAttr {
-                maxlength: frag * 8,
+                maxlength: frag * 16,
                 tlength: u32::MAX,
                 prebuf: u32::MAX,
                 minreq: u32::MAX,
@@ -115,6 +115,14 @@ pub fn spawn(device: String, bitrate: i32, hub: Arc<Hub>) {
                     continue;
                 }
                 log::info!("audio capture started");
+                let send = |b: Bytes| {
+                    for c in hub.clients.lock().iter() {
+                        if c.audio.load(Ordering::Relaxed) {
+                            c.send(Out::Bin(b.clone()));
+                        }
+                    }
+                };
+                let mut silent = true;
                 let mut checked = 0u32;
                 loop {
                     if pa_simple_read(s, pcm.as_mut_ptr() as *mut c_void, pcm.len() * 2, &mut err)
@@ -138,8 +146,13 @@ pub fn spawn(device: String, bitrate: i32, hub: Arc<Hub>) {
                         }
                     }
                     if pcm.iter().all(|&s| s == 0) {
+                        // An empty message says that the silence is meant.
+                        if !std::mem::replace(&mut silent, true) {
+                            send(Bytes::from_static(&[0x02]));
+                        }
                         continue;
                     }
+                    silent = false;
                     let n = opus_encode(
                         enc,
                         pcm.as_ptr(),
@@ -153,12 +166,7 @@ pub fn spawn(device: String, bitrate: i32, hub: Arc<Hub>) {
                     let mut m = Vec::with_capacity(n as usize + 1);
                     m.push(0x02);
                     m.extend_from_slice(&out[..n as usize]);
-                    let b = Bytes::from(m);
-                    for c in hub.clients.lock().iter() {
-                        if c.audio.load(Ordering::Relaxed) {
-                            c.send(Out::Bin(b.clone()));
-                        }
-                    }
+                    send(Bytes::from(m));
                 }
                 pa_simple_free(s);
                 log::info!("audio capture stopped");

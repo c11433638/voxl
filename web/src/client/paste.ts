@@ -1,6 +1,6 @@
 // Pasting local files: upload them, then put them on the desktop's clipboard, so the
 // paste shortcut that follows drops them into its file manager or a web page there.
-import { notice } from './notice';
+import { notice, progressNotice } from './notice';
 import { CHANGES, fileUrl, randomId, uploadFile } from './transfer';
 
 /** Files up to this size together are recognized when pasted again. */
@@ -25,13 +25,22 @@ async function keyOf(files: File[]): Promise<string | null> {
 	return JSON.stringify(parts);
 }
 
-async function offer(paths: string[]): Promise<boolean> {
-	const r = await fetch(fileUrl('clipboard'), {
-		method: 'POST',
-		headers: { ...CHANGES, 'Content-Type': 'application/json' },
-		body: JSON.stringify(paths),
+async function offer(paths: string[], tries = 5): Promise<boolean> {
+	try {
+		const r = await fetch(fileUrl('clipboard'), {
+			method: 'POST',
+			headers: { ...CHANGES, 'Content-Type': 'application/json' },
+			body: JSON.stringify(paths),
+			signal: AbortSignal.timeout(15000),
+		});
+		if (r.ok || r.status < 500 || tries <= 1) return r.ok;
+	} catch (e) {
+		if (tries <= 1) throw e;
+	}
+	await new Promise((done) => {
+		setTimeout(done, 2000);
 	});
-	return r.ok;
+	return offer(paths, tries - 1);
 }
 
 /** What a paste carries: files, and how many folders (which can't be read). */
@@ -57,6 +66,11 @@ export async function sendFiles(files: File[]): Promise<boolean> {
 		return false;
 	}
 	const into = dir;
+	const stop = new AbortController();
+	const show = progressNotice(() => {
+		stop.abort();
+		notice('已取消上传。');
+	});
 	try {
 		const key = await keyOf(files).catch(() => null);
 		if (key && last?.key === key && (await offer(last.paths))) return true;
@@ -66,27 +80,32 @@ export async function sendFiles(files: File[]): Promise<boolean> {
 		// The server clears this folder by itself. Two files in one paste can have the same
 		// name; the server numbers those.
 		const sub = `.voxl-clipboard/${randomId()}`;
-		notice(`正在上传 ${files.length} 个文件…`, 0);
+		const what = `${files.length} 个文件`;
+		const pct = (sent: number) =>
+			`${Math.floor(((before + sent) / Math.max(1, total)) * 100)}%`;
+		show(`正在上传 ${what}…`);
 		// One after the other: they share one connection's bandwidth anyway.
 		for (const f of files) {
-			const start = before;
 			// eslint-disable-next-line no-await-in-loop
 			const saved = await uploadFile(f, {
 				dir: into,
-				sub,
+				newSub: () => sub,
+				signal: stop.signal,
 				progress: (sent) => {
-					const pct = Math.floor(((start + sent) / Math.max(1, total)) * 100);
-					notice(`正在上传 ${files.length} 个文件… ${pct}%`, 0);
+					if (!stop.signal.aborted) show(`正在上传 ${what}… ${pct(sent)}`);
 				},
+				waiting: (sent) => show(`网络中断,正在重连… 已传 ${pct(sent)}`),
 			});
 			paths.push(saved.path);
 			before += f.size;
 		}
+		if (stop.signal.aborted) return false;
 		if (!(await offer(paths))) throw new Error('文件没能放进远端剪贴板');
 		last = key ? { key, paths } : null;
 		notice('文件已放进远端剪贴板。');
 		return true;
 	} catch (e) {
+		if (stop.signal.aborted) return false;
 		notice(`粘贴文件失败:${e instanceof Error ? e.message : e}`, 8000);
 		return false;
 	}

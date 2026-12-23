@@ -35,9 +35,30 @@ pub struct Files {
 #[derive(Default)]
 pub struct Chunked(parking_lot::Mutex<HashMap<String, (Arc<Piece>, Instant)>>);
 
-/// One upload's lock, so a retry waits for the request it replaces, holding the reply once
-/// the file is complete: the page may ask again if that reply got lost.
-type Piece = tokio::sync::Mutex<Option<String>>;
+/// One upload. A page only sends the next request for it when it gave up on the one
+/// before, which may still wait for a connection that is long gone: that one ends then.
+#[derive(Default)]
+struct Piece {
+    /// The reply, once the file is complete: the page may ask again if that got lost.
+    done: tokio::sync::Mutex<Option<String>>,
+    /// Counts the requests; only the latest goes on.
+    turn: tokio::sync::watch::Sender<u64>,
+}
+
+impl Piece {
+    /// Ends the request before this one and waits for it. The receiver tells when it is
+    /// this one's turn to end.
+    async fn take(
+        &self,
+    ) -> (
+        tokio::sync::MutexGuard<'_, Option<String>>,
+        tokio::sync::watch::Receiver<u64>,
+    ) {
+        self.turn.send_modify(|n| *n += 1);
+        let replaced = self.turn.subscribe();
+        (self.done.lock().await, replaced)
+    }
+}
 
 const PART_TTL: Duration = Duration::from_secs(24 * 3600);
 
@@ -58,19 +79,19 @@ fn part_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!(".voxl-{id}.part"))
 }
 
-/// Removes pieces of uploads that were given up long ago.
-async fn clean_parts(dir: &Path) {
-    let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+/// Removes pieces of uploads that nobody went on with for long.
+fn clean_parts(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
-    while let Ok(Some(e)) = rd.next_entry().await {
+    for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let old = match e.metadata().await.and_then(|m| m.modified()) {
+        let old = match e.metadata().and_then(|m| m.modified()) {
             Ok(t) => t.elapsed().is_ok_and(|a| a > PART_TTL),
             Err(_) => false,
         };
         if old && name.starts_with(".voxl-") && name.ends_with(".part") {
-            let _ = tokio::fs::remove_file(e.path()).await;
+            let _ = std::fs::remove_file(e.path());
         }
     }
 }
@@ -565,7 +586,16 @@ pub async fn upload(
         if !upload_id(id) {
             return err(StatusCode::BAD_REQUEST, "invalid upload");
         }
-        return upload_piece(&f, &q, &headers, body, &dir, name, id).await;
+        let (name, id) = (name.to_string(), id.clone());
+        // On its own, so that what arrived is written down properly when the connection
+        // breaks, which would drop this function.
+        let run =
+            tokio::spawn(
+                async move { upload_piece(&f, &q, &headers, body, &dir, &name, &id).await },
+            );
+        return run
+            .await
+            .unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "cannot write"));
     }
     // Write to a hidden temporary file and rename once complete, so nothing in the
     // VM sees (or opens) a half-uploaded file.
@@ -588,7 +618,7 @@ pub async fn upload(
             )
         }
     };
-    if let Err(e) = receive(&mut out, body, limit(f.max_upload_bytes)).await {
+    if let Err(e) = receive(&mut out, body, limit(f.max_upload_bytes), None).await {
         drop(out);
         let _ = tokio::fs::remove_file(&part).await;
         return e;
@@ -621,20 +651,36 @@ fn cannot_write(e: std::io::Error) -> Response {
     )
 }
 
-/// Writes a request's body to `out`: at most `max` bytes.
-async fn receive(out: &mut tokio::fs::File, body: Body, max: u64) -> Result<u64, Response> {
+/// Writes a request's body to `out`: at most `max` bytes, until `replaced` changes. What
+/// came before an error is in the file.
+async fn receive(
+    out: &mut tokio::fs::File,
+    body: Body,
+    max: u64,
+    mut replaced: Option<tokio::sync::watch::Receiver<u64>>,
+) -> Result<u64, Response> {
     let mut written: u64 = 0;
     let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| err(StatusCode::BAD_REQUEST, "upload interrupted"))?;
+    let result = loop {
+        let chunk = match &mut replaced {
+            Some(replaced) => tokio::select! {
+                chunk = stream.next() => chunk,
+                _ = replaced.changed() => break Err(err(StatusCode::CONFLICT, "upload interrupted")),
+            },
+            None => stream.next().await,
+        };
+        let Some(chunk) = chunk else { break Ok(()) };
+        let Ok(chunk) = chunk else {
+            break Err(err(StatusCode::BAD_REQUEST, "upload interrupted"));
+        };
         written += chunk.len() as u64;
         if written > max {
-            return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file is too large"));
+            break Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file is too large"));
         }
         out.write_all(&chunk).await.map_err(cannot_write)?;
-    }
+    };
     out.flush().await.map_err(cannot_write)?;
-    Ok(written)
+    result.map(|()| written)
 }
 
 /// Gives a complete upload its name; returns the reply.
@@ -675,7 +721,8 @@ async fn finish(
 }
 
 /// One piece of a chunked upload: `offset` is where it goes, `total` the file's size.
-/// Sending a piece again just writes it again.
+/// Sending a piece again just writes it again; after an interruption the page asks how much
+/// arrived (`upload_state`) and goes on from there.
 async fn upload_piece(
     f: &Files,
     q: &HashMap<String, String>,
@@ -693,13 +740,13 @@ async fn upload_piece(
         return err(StatusCode::PAYLOAD_TOO_LARGE, "file is too large");
     }
     let piece = f.chunked.get(id);
-    let mut done = piece.lock().await;
+    let (mut done, replaced) = piece.take().await;
     if let Some(reply) = &*done {
         return json(reply.clone());
     }
     let part = part_path(dir, id);
     if offset == 0 {
-        clean_parts(dir).await;
+        clean_parts(dir);
     }
     let open = tokio::fs::OpenOptions::new()
         .write(true)
@@ -724,7 +771,8 @@ async fn upload_piece(
     if let Err(e) = out.seek(std::io::SeekFrom::Start(offset)).await {
         return cannot_write(e);
     }
-    let written = match receive(&mut out, body, total.saturating_sub(offset)).await {
+    let written = match receive(&mut out, body, total.saturating_sub(offset), Some(replaced)).await
+    {
         Ok(n) => n,
         Err(e) => return e,
     };
@@ -740,28 +788,60 @@ async fn upload_piece(
     }
 }
 
+/// The folder and id a request about a chunked upload names.
+#[allow(clippy::result_large_err)]
+fn which_upload(
+    f: &Files,
+    q: &HashMap<String, String>,
+    headers: &HeaderMap,
+) -> Result<(PathBuf, String), Response> {
+    if !f.upload || !headers.contains_key(UPLOAD_HEADER) {
+        return Err(err(StatusCode::FORBIDDEN, "uploads are disabled"));
+    }
+    let Some(id) = q.get("id").filter(|id| upload_id(id)) else {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid upload"));
+    };
+    let rel = q.get("path").unwrap_or(&f.default_dir);
+    let sub = q.get("sub").map_or("", String::as_str);
+    // The shared folder itself is "", which must not turn the path absolute.
+    let dir = f.resolve(format!("{rel}/{sub}").trim_start_matches('/'), false)?;
+    Ok((dir, id.clone()))
+}
+
+/// How much of a chunked upload is here, or the reply its last piece got.
+pub async fn upload_state(
+    State(f): State<Arc<Files>>,
+    Query(q): Q,
+    headers: HeaderMap,
+) -> Response {
+    let (dir, id) = match which_upload(&f, &q, &headers) {
+        Ok(u) => u,
+        Err(e) => return e,
+    };
+    let piece = f.chunked.get(&id);
+    let (done, _) = piece.take().await;
+    if let Some(reply) = &*done {
+        return json(reply.clone());
+    }
+    let size = tokio::fs::metadata(part_path(&dir, &id))
+        .await
+        .map_or(0, |m| m.len());
+    json(serde_json::json!({ "offset": size }).to_string())
+}
+
 /// Gives up a chunked upload.
 pub async fn cancel_upload(
     State(f): State<Arc<Files>>,
     Query(q): Q,
     headers: HeaderMap,
 ) -> Response {
-    if !f.upload || !headers.contains_key(UPLOAD_HEADER) {
-        return err(StatusCode::FORBIDDEN, "uploads are disabled");
-    }
-    let Some(id) = q.get("id").filter(|id| upload_id(id)) else {
-        return err(StatusCode::BAD_REQUEST, "invalid upload");
-    };
-    let rel = q.get("path").unwrap_or(&f.default_dir);
-    let sub = q.get("sub").map_or("", String::as_str);
-    // The shared folder itself is "", which must not turn the path absolute.
-    let dir = match f.resolve(format!("{rel}/{sub}").trim_start_matches('/'), true) {
-        Ok(d) => d,
+    let (dir, id) = match which_upload(&f, &q, &headers) {
+        Ok(u) => u,
         Err(e) => return e,
     };
-    let piece = f.chunked.get(id);
-    let _lock = piece.lock().await;
-    let _ = tokio::fs::remove_file(part_path(&dir, id)).await;
+    let piece = f.chunked.get(&id);
+    let _lock = piece.take().await;
+    let _ = tokio::fs::remove_file(part_path(&dir, &id)).await;
     json("{}".into())
 }
 
@@ -810,10 +890,11 @@ pub async fn trash(
 }
 
 impl Files {
-    /// Removes pasted files that are no longer needed.
+    /// Removes pasted files and pieces of uploads that are no longer needed.
     pub fn sweep(&self) {
-        let dir = self.root.join(&self.default_dir).join(CLIPBOARD_DIR);
-        sweep_pastes(&dir, CLIPBOARD_TTL, CLIPBOARD_BYTES);
+        let dir = self.root.join(&self.default_dir);
+        clean_parts(&dir);
+        sweep_pastes(&dir.join(CLIPBOARD_DIR), CLIPBOARD_TTL, CLIPBOARD_BYTES);
     }
 
     /// The files behind paths an upload returned; `None` if one is gone.

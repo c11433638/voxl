@@ -4,7 +4,7 @@ import { fileUrl } from './transfer';
 let box: HTMLElement | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-function show(ms: number): HTMLElement {
+function show(ms: number, label = '关闭', run = hideNotice): HTMLElement {
 	hideNotice();
 	box = document.createElement('section');
 	box.className = 'notice';
@@ -12,8 +12,8 @@ function show(ms: number): HTMLElement {
 	const close = document.createElement('button');
 	close.type = 'button';
 	close.className = 'notice-close';
-	close.textContent = '关闭';
-	close.addEventListener('click', hideNotice);
+	close.textContent = label;
+	close.addEventListener('click', run);
 	box.append(close);
 	document.body.append(box);
 	if (ms) timer = setTimeout(hideNotice, ms);
@@ -30,6 +30,16 @@ export function notice(text: string, ms = 5000) {
 	const line = document.createElement('span');
 	line.textContent = text;
 	show(ms).prepend(line);
+}
+
+/** A message about something under way, which its button cancels. It stays the same
+ * element while the text changes, so that the button can be hit. */
+export function progressNotice(cancel: () => void) {
+	const line = document.createElement('span');
+	return (text: string) => {
+		line.textContent = text;
+		if (!line.isConnected) show(0, '取消上传', cancel).prepend(line);
+	};
 }
 
 /** Browsers can't put files on the local clipboard, so offer downloads instead. */
