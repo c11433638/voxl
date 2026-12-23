@@ -11,7 +11,13 @@ import { createFiles } from './files';
 import { setupKeyboard } from './keyboard';
 import { createMic } from './mic';
 import { setupPointer } from './pointer';
+import { offerFiles } from './notice';
+import { setPasteDir } from './paste';
+import { prefs } from './prefs';
 import { createResize } from './resize';
+import { createSession } from './session';
+import { setupSettings } from './settings';
+import { setupSoftKeys } from './softkeys';
 import { setupToolbar } from './toolbar';
 import { createVideo } from './video';
 import { createZoom } from './zoom';
@@ -101,7 +107,10 @@ function main() {
 		clipboard.flush();
 	};
 	const pointer = setupPointer(app, zoom, onInteract);
-	setupKeyboard(app, clipboard, onInteract);
+	const keyboard = setupKeyboard(app, clipboard, onInteract);
+	const session = createSession(app);
+	const settings = setupSettings(app, keyboard, session);
+	setupSoftKeys(app, keyboard);
 	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
 	const files = createFiles(app);
 	const mic = createMic(app);
@@ -148,15 +157,20 @@ function main() {
 				video.build(m.stripes && m.stripes.length ? m.stripes : [[0, m.h]]);
 				video.layout();
 				files.setup(m.files);
+				setPasteDir(m.files?.upload ? m.files.dir : null);
+				if (prefs.eco) app.send(cmd.eco(true));
 				mic.setup(!!m.mic && !app.readOnly);
 				updateDisplays(m.displays);
 				resize.setup(m.resize);
+				settings.setTuning(app.readOnly ? undefined : m.tuning, m.audio);
 				statusEl.style.display = 'none';
 				break;
 			case 'status':
 				if (m.s === 'closed') {
 					app.desk.w = 0;
 					mic.stop();
+					resize.closed();
+					void session.checkLogin();
 					statusEl.style.display = '';
 					statusEl.textContent = 'Reconnecting…';
 				}
@@ -167,6 +181,12 @@ function main() {
 				break;
 			case 'clip':
 				clipboard.onRemoteText(m.d);
+				break;
+			case 'clipHtml':
+				clipboard.onRemoteHtml(m.d, m.text);
+				break;
+			case 'clipFiles':
+				offerFiles(m.d);
 				break;
 			case 'clipImage':
 				clipboard.onRemoteImage(m.buf);

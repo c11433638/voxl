@@ -118,8 +118,29 @@ impl Screen {
             .map_err(err)?
             .reply()
             .map_err(err)?;
+        // The server may have this size already: one of its own, or one left by a voxl that
+        // was stopped, whose name could not be used again.
+        let mut names = &res.names[..];
+        let mut existing = None;
+        let mut ours = true;
+        for m in &res.modes {
+            let (name, rest) = names.split_at(usize::from(m.name_len).min(names.len()));
+            names = rest;
+            let fits = (u32::from(m.width), u32::from(m.height)) == (w, h);
+            if fits && existing.is_none() {
+                existing = Some(m.id);
+                ours = name.starts_with(b"voxl-");
+            }
+        }
         let mode = if (w, h) == self.max {
             self.initial_mode
+        } else if let Some(mode) = existing {
+            // The output may not offer it any more; if it does, this changes nothing.
+            let _ = c
+                .randr_add_output_mode(self.output, mode)
+                .map_err(err)?
+                .check();
+            mode
         } else {
             let name = format!("voxl-{w}x{h}");
             let info = randr::ModeInfo {
@@ -188,7 +209,7 @@ impl Screen {
             let _ = c.randr_delete_output_mode(self.output, old);
             let _ = c.randr_destroy_mode(old);
         }
-        if mode != self.initial_mode {
+        if ours && mode != self.initial_mode {
             self.custom_mode = Some(mode);
         }
         c.flush().map_err(err)?;

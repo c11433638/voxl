@@ -4,7 +4,7 @@
 		<meta charset="utf-8" />
 		<meta
 			name="viewport"
-			content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+			content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no, interactive-widget=resizes-visual" />
 		<!-- The server fills in the title (index_html in src/server.rs). -->
 		<meta name="application-name" content="{{title}}" />
 		<meta name="apple-mobile-web-app-title" content="{{title}}" />
@@ -163,7 +163,7 @@
 				gap: 2px;
 				padding: 2px;
 				z-index: 3;
-				opacity: 0;
+				opacity: 0.35;
 				transition: opacity 0.1s;
 				pointer-events: none;
 				background: color-mix(in srgb, var(--surface-raised) 90%, transparent);
@@ -796,6 +796,136 @@
 				font-size: 14px;
 				line-height: 20px;
 				letter-spacing: -0.1px;
+			}
+
+			/* Settings, editing keys, notices and the disconnected screen. */
+			#settings-btn {
+				font-size: 18px;
+				line-height: 1;
+				color: var(--icon-default);
+			}
+			#settings {
+				position: fixed;
+				top: 52px;
+				right: 8px;
+				z-index: 7;
+				display: grid;
+				gap: 6px;
+				max-height: calc(100dvh - 72px);
+				overflow: auto;
+				box-sizing: border-box;
+			}
+			#settings label {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				min-height: 28px;
+			}
+			#settings summary {
+				min-height: 28px;
+				cursor: pointer;
+			}
+			#settings,
+			.notice {
+				padding: 12px;
+				border: 1px solid #57708c;
+				border-radius: 10px;
+				background: #192435;
+				color: #fff;
+				font: 14px/1.4 var(--font);
+			}
+			#settings button,
+			.notice button,
+			#edit-keys button,
+			#paused button,
+			.f-ask button,
+			.f-cancel,
+			.f-trash {
+				padding: 6px 10px;
+				border: 1px solid #57708c;
+				border-radius: 6px;
+				background: transparent;
+				color: inherit;
+				font: inherit;
+				cursor: pointer;
+			}
+			#settings button {
+				text-align: left;
+			}
+			#settings[hidden],
+			#edit-keys[hidden],
+			#paused[hidden] {
+				display: none;
+			}
+			#edit-keys {
+				position: fixed;
+				left: 0;
+				right: 0;
+				z-index: 7;
+				display: flex;
+				gap: 4px;
+				padding: 4px;
+				overflow-x: auto;
+				background: #192435;
+				color: #fff;
+				font: 14px/1.4 var(--font);
+			}
+			#edit-keys button {
+				flex: none;
+				min-height: 36px;
+			}
+			#edit-keys button.on {
+				background: #3f6c9c;
+			}
+			.notice {
+				position: fixed;
+				left: 16px;
+				bottom: max(16px, env(safe-area-inset-bottom, 0px));
+				z-index: 7;
+				display: grid;
+				gap: 8px;
+				max-width: min(24rem, calc(100vw - 32px));
+				max-height: 40dvh;
+				overflow: auto;
+				box-sizing: border-box;
+				overflow-wrap: anywhere;
+			}
+			.notice a {
+				color: #9ecbff;
+			}
+			#paused {
+				position: fixed;
+				inset: 0;
+				z-index: 8;
+				display: grid;
+				place-content: center;
+				justify-items: center;
+				gap: 8px;
+				background: #14181f;
+				color: #fff;
+				font: 16px/1.5 var(--font);
+			}
+			.f-cancel,
+			.f-trash {
+				padding: 2px 8px;
+				color: var(--text-weak);
+			}
+			.f-up.done .f-cancel,
+			.f-up.err .f-cancel {
+				display: none;
+			}
+			.f-ask {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				gap: 8px;
+				padding: 8px;
+				border-top: 1px solid var(--border-default);
+				color: var(--text-default);
+			}
+			.f-ask span {
+				flex: 1 1 100%;
+				overflow-wrap: anywhere;
 			}
 		</style>
 	</head>

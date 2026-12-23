@@ -24,6 +24,8 @@ pub struct Client {
     pub tx: mpsc::UnboundedSender<Out>,
     pub video: AtomicBool,
     pub audio: AtomicBool,
+    /// Asked for the low-data picture: gray, coarser and capped (see video.rs).
+    pub eco: AtomicBool,
     pub inflight: Mutex<VecDeque<Inflight>>,
     /// Smoothed min RTT (ms), from pings.
     pub min_rtt_ms: AtomicU32,
@@ -255,6 +257,13 @@ pub struct Hub {
     pub waker: Wake,
     pub input: Mutex<Option<std::sync::mpsc::Sender<crate::input::InputEvent>>>,
     pub last_clipboard: Mutex<Option<String>>,
+    /// Files and folders on the desktop's clipboard: what /files/clip-download may send.
+    pub clip_files: Mutex<Vec<std::path::PathBuf>>,
+    /// The stream is in the low-data mode now.
+    pub gray: AtomicBool,
+    /// Settings viewers can change, and whether the video thread has yet to apply them.
+    pub tuning: std::sync::OnceLock<crate::tuning::Tuning>,
+    pub retune: AtomicBool,
     /// Desktop size a client asked for (dynamic resolution), applied by the video thread.
     pub resize_req: Mutex<Option<(u32, u32)>>,
     /// Largest desktop size (Some when dynamic resolution is on).
@@ -285,6 +294,10 @@ impl Hub {
             waker: Wake::new().expect("wake"),
             input: Mutex::new(None),
             last_clipboard: Mutex::new(None),
+            clip_files: Mutex::new(Vec::new()),
+            gray: AtomicBool::new(false),
+            tuning: Default::default(),
+            retune: AtomicBool::new(false),
             resize_req: Mutex::new(None),
             resize_max: Mutex::new(None),
             hello_extra: Mutex::new(serde_json::Map::new()),
@@ -306,6 +319,7 @@ impl Hub {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
             tx,
             video: AtomicBool::new(false),
+            eco: AtomicBool::new(false),
             audio: AtomicBool::new(false),
             inflight: Mutex::new(VecDeque::new()),
             min_rtt_ms: AtomicU32::new(0),
@@ -346,6 +360,9 @@ impl Hub {
         m.insert("t".into(), "hello".into());
         m.insert("w".into(), self.width.load(Ordering::Relaxed).into());
         m.insert("h".into(), self.height.load(Ordering::Relaxed).into());
+        if let Some(t) = self.tuning.get() {
+            m.insert("tuning".into(), t.describe());
+        }
         m.insert("stripes".into(), serde_json::json!(*self.stripes.lock()));
         serde_json::Value::Object(m).to_string()
     }

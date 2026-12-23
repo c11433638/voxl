@@ -22,6 +22,14 @@ pub enum ClipContent {
     Text(String),
     /// PNG bytes.
     Image(Vec<u8>),
+    /// Absolute paths of uploaded files, served as text/uri-list so a paste
+    /// in the remote file manager copies them (Selkies clipboard files).
+    Files(Vec<String>),
+    /// Rich text: plain text plus HTML flavour.
+    RichText {
+        text: String,
+        html: String,
+    },
 }
 
 /// Largest image moved through the clipboard (X requests are capped near 16 MiB).
@@ -59,6 +67,9 @@ struct Atoms {
     incr: u32,
     prop: u32,
     png: u32,
+    uri_list: u32,
+    gnome_files: u32,
+    html: u32,
 }
 
 fn atom(c: &RustConnection, name: &str) -> Result<u32, String> {
@@ -104,6 +115,9 @@ pub fn spawn(
         incr: atom(&conn, "INCR")?,
         prop: atom(&conn, "VOXL_CLIP")?,
         png: atom(&conn, "image/png")?,
+        uri_list: atom(&conn, "text/uri-list")?,
+        gnome_files: atom(&conn, "x-special/gnome-copied-files")?,
+        html: atom(&conn, "text/html")?,
     };
     conn.xfixes_select_cursor_input(root, xfixes::CursorNotifyMask::DISPLAY_CURSOR)
         .map_err(|e| e.to_string())?;
@@ -128,6 +142,8 @@ pub fn spawn(
         .name("desktop".into())
         .spawn(move || {
             let mut owned: Option<ClipContent> = None;
+            // The clipboard being read, format by format.
+            let mut fetch = Fetch::default();
             // INCR transfer in progress: (target being fetched, bytes so far).
             let mut incr: Option<(u32, Vec<u8>)> = None;
             let mut last_image: Option<u64> = None;
@@ -140,6 +156,10 @@ pub fn spawn(
                         match &content {
                             ClipContent::Text(t) => *hub.last_clipboard.lock() = Some(t.clone()),
                             ClipContent::Image(png) => last_image = Some(hash(png)),
+                            ClipContent::Files(_) => {}
+                            ClipContent::RichText { text, .. } => {
+                                *hub.last_clipboard.lock() = Some(text.clone())
+                            }
                         }
                         owned = Some(content);
                         let _ = conn.set_selection_owner(win, atoms.clipboard, x11rb::CURRENT_TIME);
@@ -180,6 +200,11 @@ pub fn spawn(
                     }
                     Event::SelectionNotify(e) => {
                         if e.property == x11rb::NONE {
+                            // The owner can't give this format after all.
+                            if e.target != atoms.targets {
+                                fetch.got(&hub, &atoms, e.target, Vec::new(), &mut last_image);
+                                fetch.ask(&conn, win, &atoms);
+                            }
                             continue;
                         }
                         if let Ok(Ok(r)) = conn
@@ -189,29 +214,13 @@ pub fn spawn(
                             if e.target == atoms.targets {
                                 let offered: Vec<u32> =
                                     r.value32().map(|v| v.collect()).unwrap_or_default();
-                                // Text wins when both are offered (rich text copies carry both).
-                                let want = if offered.contains(&atoms.utf8) {
-                                    Some(atoms.utf8)
-                                } else if offered.contains(&atoms.png) {
-                                    Some(atoms.png)
-                                } else if offered.contains(&u32::from(AtomEnum::STRING)) {
-                                    Some(u32::from(AtomEnum::STRING))
-                                } else {
-                                    None
-                                };
-                                if let Some(t) = want {
-                                    let _ = conn.convert_selection(
-                                        win,
-                                        atoms.clipboard,
-                                        t,
-                                        atoms.prop,
-                                        x11rb::CURRENT_TIME,
-                                    );
-                                }
+                                fetch = Fetch::plan(&atoms, &offered);
+                                fetch.ask(&conn, win, &atoms);
                             } else if r.type_ == atoms.incr {
                                 incr = Some((e.target, Vec::new()));
                             } else {
-                                publish(&hub, &atoms, e.target, r.value, &mut last_image);
+                                fetch.got(&hub, &atoms, e.target, r.value, &mut last_image);
+                                fetch.ask(&conn, win, &atoms);
                             }
                             let _ = conn.flush();
                         }
@@ -227,7 +236,8 @@ pub fn spawn(
                         {
                             if r.value.is_empty() {
                                 let (target, data) = incr.take().unwrap();
-                                publish(&hub, &atoms, target, data, &mut last_image);
+                                fetch.got(&hub, &atoms, target, data, &mut last_image);
+                                fetch.ask(&conn, win, &atoms);
                             } else {
                                 incr.as_mut().unwrap().1.extend_from_slice(&r.value);
                             }
@@ -246,6 +256,47 @@ pub fn spawn(
                             u32::from(AtomEnum::STRING),
                         ];
                         let ok = match &owned {
+                            Some(ClipContent::RichText { text, html })
+                                if e.selection == atoms.clipboard =>
+                            {
+                                if e.target == atoms.targets {
+                                    conn.change_property32(
+                                        PropMode::REPLACE,
+                                        e.requestor,
+                                        prop,
+                                        AtomEnum::ATOM,
+                                        &[
+                                            atoms.targets,
+                                            atoms.html,
+                                            atoms.utf8,
+                                            u32::from(AtomEnum::STRING),
+                                            atoms.text,
+                                            atoms.text_plain,
+                                        ],
+                                    )
+                                    .is_ok()
+                                } else if e.target == atoms.html {
+                                    conn.change_property8(
+                                        PropMode::REPLACE,
+                                        e.requestor,
+                                        prop,
+                                        atoms.html,
+                                        html.as_bytes(),
+                                    )
+                                    .is_ok()
+                                } else if text_targets.contains(&e.target) {
+                                    conn.change_property8(
+                                        PropMode::REPLACE,
+                                        e.requestor,
+                                        prop,
+                                        e.target,
+                                        text.as_bytes(),
+                                    )
+                                    .is_ok()
+                                } else {
+                                    false
+                                }
+                            }
                             Some(ClipContent::Text(text)) if e.selection == atoms.clipboard => {
                                 if e.target == atoms.targets {
                                     let list = [
@@ -270,6 +321,44 @@ pub fn spawn(
                                         prop,
                                         e.target,
                                         text.as_bytes(),
+                                    )
+                                    .is_ok()
+                                } else {
+                                    false
+                                }
+                            }
+                            Some(ClipContent::Files(paths)) if e.selection == atoms.clipboard => {
+                                let uris: Vec<String> = paths
+                                    .iter()
+                                    .map(|p| format!("file://{}", percent_encode(p)))
+                                    .collect();
+                                if e.target == atoms.targets {
+                                    conn.change_property32(
+                                        PropMode::REPLACE,
+                                        e.requestor,
+                                        prop,
+                                        AtomEnum::ATOM,
+                                        &[atoms.targets, atoms.uri_list, atoms.gnome_files],
+                                    )
+                                    .is_ok()
+                                } else if e.target == atoms.uri_list {
+                                    let body = uris.join("\r\n") + "\r\n";
+                                    conn.change_property8(
+                                        PropMode::REPLACE,
+                                        e.requestor,
+                                        prop,
+                                        atoms.uri_list,
+                                        body.as_bytes(),
+                                    )
+                                    .is_ok()
+                                } else if e.target == atoms.gnome_files {
+                                    let body = format!("copy\n{}", uris.join("\n"));
+                                    conn.change_property8(
+                                        PropMode::REPLACE,
+                                        e.requestor,
+                                        prop,
+                                        atoms.gnome_files,
+                                        body.as_bytes(),
                                     )
                                     .is_ok()
                                 } else {
@@ -329,38 +418,145 @@ fn hash(data: &[u8]) -> u64 {
     h.finish()
 }
 
-fn publish(hub: &Hub, atoms: &Atoms, target: u32, data: Vec<u8>, last_image: &mut Option<u64>) {
-    if target == atoms.png {
-        if data.is_empty() || data.len() > MAX_IMAGE {
+/// Reads what another program put on the clipboard. A copy often comes in several formats;
+/// `todo` holds the ones worth having, asked for one after the other.
+#[derive(Default)]
+struct Fetch {
+    todo: std::collections::VecDeque<u32>,
+    html: Option<String>,
+}
+
+impl Fetch {
+    fn plan(atoms: &Atoms, offered: &[u32]) -> Self {
+        let has = |a: u32| offered.contains(&a);
+        let string = u32::from(AtomEnum::STRING);
+        let mut todo = std::collections::VecDeque::new();
+        // Files come first; a copied link is offered as a uri-list too, but is just text.
+        if has(atoms.uri_list) {
+            todo.push_back(atoms.uri_list);
+        }
+        let text = [atoms.utf8, string].into_iter().find(|&a| has(a));
+        if let Some(text) = text {
+            // Text wins over an image when both are offered (rich text copies carry both).
+            if has(atoms.html) {
+                todo.push_back(atoms.html);
+            }
+            todo.push_back(text);
+        } else if has(atoms.png) {
+            // A browser's "Copy image" offers an <img> tag beside the picture.
+            todo.push_back(atoms.png);
+        } else if has(atoms.html) {
+            todo.push_back(atoms.html);
+        }
+        Fetch { todo, html: None }
+    }
+
+    fn ask(&self, conn: &RustConnection, win: u32, atoms: &Atoms) {
+        if let Some(&target) = self.todo.front() {
+            let _ = conn.convert_selection(
+                win,
+                atoms.clipboard,
+                target,
+                atoms.prop,
+                x11rb::CURRENT_TIME,
+            );
+        }
+        let _ = conn.flush();
+    }
+
+    /// Takes in one format; sends the clipboard to the viewers once it is complete.
+    fn got(
+        &mut self,
+        hub: &Hub,
+        atoms: &Atoms,
+        target: u32,
+        data: Vec<u8>,
+        last_image: &mut Option<u64>,
+    ) {
+        // An answer to an earlier copy.
+        if self.todo.front() != Some(&target) {
             return;
         }
-        let h = hash(&data);
-        if *last_image == Some(h) {
+        self.todo.pop_front();
+        if target == atoms.uri_list {
+            if publish_files(hub, &data) {
+                // The same text or image copied after this is news again.
+                *hub.last_clipboard.lock() = None;
+                *last_image = None;
+                self.todo.clear();
+            }
+        } else if target == atoms.html {
+            let html = String::from_utf8(data).ok().filter(|h| !h.is_empty());
+            match html {
+                Some(h) if self.todo.is_empty() => publish_text(hub, None, Some(h)),
+                h => self.html = h,
+            }
+        } else if target == atoms.png {
+            *hub.last_clipboard.lock() = None;
+            publish_image(hub, data, last_image);
+        } else if let Ok(text) = String::from_utf8(data) {
+            *last_image = None;
+            publish_text(hub, Some(text), self.html.take());
+        }
+    }
+}
+
+/// Tells viewers which files and folders were copied; false if the list has none.
+fn publish_files(hub: &Hub, data: &[u8]) -> bool {
+    let list = String::from_utf8_lossy(data);
+    let paths: Vec<std::path::PathBuf> = list
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("file://"))
+        .map(|u| percent_decode(u.strip_prefix("localhost").unwrap_or(u)).into())
+        .filter(|p: &std::path::PathBuf| p.is_file() || p.is_dir())
+        .take(100)
+        .collect();
+    if paths.is_empty() {
+        return false;
+    }
+    let files: Vec<_> = paths
+        .iter()
+        .map(|p| serde_json::json!({"path": p.to_string_lossy(), "dir": p.is_dir()}))
+        .collect();
+    *hub.clip_files.lock() = paths;
+    let msg = serde_json::json!({"t": "clipFiles", "d": files}).to_string();
+    hub.broadcast(|| Out::Text(msg.clone()));
+    true
+}
+
+fn publish_text(hub: &Hub, text: Option<String>, html: Option<String>) {
+    if let Some(text) = &text {
+        if text.is_empty() {
             return;
         }
-        *last_image = Some(h);
-        let mut msg = Vec::with_capacity(data.len() + 1);
-        msg.push(0x04);
-        msg.extend_from_slice(&data);
-        let b = Bytes::from(msg);
-        hub.broadcast(|| Out::Bin(b.clone()));
-        return;
-    }
-    let Ok(text) = String::from_utf8(data) else {
-        return;
-    };
-    if text.is_empty() {
-        return;
-    }
-    {
         let mut last = hub.last_clipboard.lock();
-        if last.as_deref() == Some(text.as_str()) {
+        if last.as_ref() == Some(text) {
             return;
         }
         *last = Some(text.clone());
     }
-    let msg = serde_json::json!({"t": "clip", "d": text}).to_string();
+    let msg = match html {
+        Some(html) => serde_json::json!({"t": "clipHtml", "d": html, "text": text}),
+        None => serde_json::json!({"t": "clip", "d": text}),
+    }
+    .to_string();
     hub.broadcast(|| Out::Text(msg.clone()));
+}
+
+fn publish_image(hub: &Hub, data: Vec<u8>, last_image: &mut Option<u64>) {
+    if data.is_empty() || data.len() > MAX_IMAGE {
+        return;
+    }
+    let h = hash(&data);
+    if *last_image == Some(h) {
+        return;
+    }
+    *last_image = Some(h);
+    let mut msg = Vec::with_capacity(data.len() + 1);
+    msg.push(0x04);
+    msg.extend_from_slice(&data);
+    let b = Bytes::from(msg);
+    hub.broadcast(|| Out::Bin(b.clone()));
 }
 
 fn send_cursor(conn: &RustConnection, hub: &Hub) {
@@ -395,4 +591,36 @@ fn send_cursor(conn: &RustConnection, hub: &Hub) {
     let b = Bytes::from(msg);
     *hub.cursor.lock() = Some(b.clone());
     hub.broadcast(|| Out::Bin(b.clone()));
+}
+
+fn percent_encode(path: &str) -> String {
+    let mut out = String::new();
+    for b in path.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            // `get`: the two bytes after a stray % may be part of a longer character.
+            if let Some(Ok(v)) = s.get(i + 1..i + 3).map(|h| u8::from_str_radix(h, 16)) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

@@ -1,17 +1,20 @@
 //! The login: every request needs voxl's password, except the scripts and assets the page
-//! loads before it can present one and the health check. A browser signs in at its own
-//! prompt (HTTP Basic, with any user name unless --basic-auth-user names one) or opens a
-//! link with the password in `?token=`, which the page passes on to its socket and its
+//! loads before it can present one and the health check. A browser signs in on a page
+//! (web/login.html) that gives it a session cookie and can stay signed in for a week, or
+//! opens a link with the password in `?token=`, which the page passes on to its socket and its
 //! file requests. Programs send `Authorization: Bearer <password>` or Basic credentials
-//! (`curl -u :<password>`).
+//! (`curl -u :<password>`), with any user name unless --basic-auth-user names one.
 
-use axum::extract::{Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::extract::{FromRequest, Query, Request, State};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
+use ring::hmac;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What the page fetches before it has the password, and the health check.
 const PUBLIC: &[&str] = &[
@@ -24,15 +27,28 @@ const PUBLIC: &[&str] = &[
     "/healthz",
 ];
 
+/// How long a browser stays signed in, as in the noVNC setup.
+const SESSION_SECONDS: u64 = 7 * 24 * 3600;
+const SESSION_COOKIE: &str = "voxl_session";
+
 pub struct Login {
     /// The user name Basic credentials have to carry; any name when `None`.
     user: Option<String>,
     password: String,
+    /// Sessions signed out before they ran out: id -> expiry. Kept on disk, since the
+    /// cookies themselves outlive a restart.
+    revoked: parking_lot::Mutex<HashMap<String, u64>>,
+    revoked_file: Option<PathBuf>,
 }
 
 impl Login {
     pub fn new(user: Option<String>, password: String) -> Self {
-        Login { user, password }
+        Login {
+            user,
+            password,
+            revoked: Default::default(),
+            revoked_file: None,
+        }
     }
 
     /// From --enable-basic-auth (on unless false), --basic-auth-user and the password:
@@ -52,7 +68,9 @@ impl Login {
         let generated = given.is_none();
         let password = given.unwrap_or_else(random_password);
         let user = a.get("basic-auth-user").filter(|u| !u.is_empty()).cloned();
-        Some((Login::new(user, password), generated))
+        let mut login = Login::new(user, password);
+        login.load_revoked();
+        Some((login, generated))
     }
 
     pub fn password(&self) -> &str {
@@ -61,9 +79,100 @@ impl Login {
 
     /// Whether a request to `uri` with these headers may go through.
     fn admits(&self, uri: &Uri, headers: &HeaderMap) -> bool {
-        if PUBLIC.contains(&uri.path()) {
-            return true;
+        PUBLIC.contains(&uri.path())
+            || self.has_password(uri, headers)
+            || self.has_session(headers, now())
+    }
+
+    /// The key session cookies are signed with: it follows from the password, so sessions
+    /// survive a restart and end when the password changes.
+    fn session_key(&self) -> hmac::Key {
+        let context = format!(
+            "voxl session\0{}\0{}",
+            self.user.as_deref().unwrap_or(""),
+            self.password
+        );
+        hmac::Key::new(hmac::HMAC_SHA256, context.as_bytes())
+    }
+
+    /// A session value good until `expires` (seconds since the epoch).
+    fn session(&self, expires: u64) -> String {
+        let signed = format!("{expires}.{}", random_password());
+        let tag = hmac::sign(&self.session_key(), signed.as_bytes());
+        let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(tag);
+        format!("{signed}.{tag}")
+    }
+
+    /// The id and expiry of the session the request carries, if this voxl signed it and it
+    /// is neither over nor signed out.
+    fn current_session(&self, headers: &HeaderMap, now: u64) -> Option<(String, u64)> {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|c| c.trim().split_once('='))
+            .filter(|(name, _)| *name == SESSION_COOKIE)
+            .find_map(|(_, value)| {
+                let (signed, tag) = value.rsplit_once('.')?;
+                let (expires, id) = signed.split_once('.')?;
+                let expires = expires.parse::<u64>().ok().filter(|&t| t > now)?;
+                let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(tag)
+                    .ok()?;
+                hmac::verify(&self.session_key(), signed.as_bytes(), &tag).ok()?;
+                (!self.revoked.lock().contains_key(id)).then(|| (id.to_string(), expires))
+            })
+    }
+
+    fn has_session(&self, headers: &HeaderMap, now: u64) -> bool {
+        self.current_session(headers, now).is_some()
+    }
+
+    fn load_revoked(&mut self) {
+        let dir = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")));
+        self.revoked_file = dir.map(|d| d.join("voxl/signed-out.json"));
+        let saved = self
+            .revoked_file
+            .as_ref()
+            .and_then(|f| std::fs::read(f).ok());
+        if let Some(saved) = saved.and_then(|b| serde_json::from_slice(&b).ok()) {
+            self.revoked = parking_lot::Mutex::new(saved);
         }
+    }
+
+    fn revoke(&self, id: String, expires: u64) {
+        let mut revoked = self.revoked.lock();
+        let now = now();
+        revoked.retain(|_, &mut t| t > now);
+        revoked.insert(id, expires);
+        if let Some(file) = &self.revoked_file {
+            let _ = file.parent().map(std::fs::create_dir_all);
+            let saved = serde_json::to_vec(&*revoked).unwrap_or_default();
+            if let Err(e) = std::fs::write(file, saved) {
+                log::warn!("remembering a sign-out in {}: {e}", file.display());
+            }
+        }
+    }
+
+    /// The Set-Cookie value that signs a browser in: for a week, or until it closes.
+    fn cookie(&self, headers: &HeaderMap, remember: bool) -> String {
+        let (lifetime, age) = if remember {
+            (SESSION_SECONDS, format!("; Max-Age={SESSION_SECONDS}"))
+        } else {
+            (24 * 3600, String::new())
+        };
+        let value = self.session(now() + lifetime);
+        format!(
+            "{SESSION_COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax{age}{}",
+            secure(headers)
+        )
+    }
+
+    /// Whether the request itself carries the password. Only this may start a session.
+    fn has_password(&self, uri: &Uri, headers: &HeaderMap) -> bool {
         let authorization = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -110,6 +219,12 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// 128 random bits as 32 hex digits.
 fn random_password() -> String {
     let mut bytes = [0u8; 16];
@@ -117,11 +232,101 @@ fn random_password() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Middleware for every route: answers 401 with a Basic challenge, so a browser asks
-/// for the password, instead of running the handler for a request without it.
+/// Cookies are HTTPS-only when the page came over HTTPS through a proxy.
+fn secure(headers: &HeaderMap) -> &'static str {
+    match headers.get("x-forwarded-proto").map(|v| v.as_bytes()) {
+        Some(b"https") => "; Secure",
+        _ => "",
+    }
+}
+
+fn login_page(failed: bool) -> Response {
+    let page =
+        include_str!("../web/login.html").replace("{{failed}}", if failed { "" } else { "hidden" });
+    (
+        StatusCode::UNAUTHORIZED,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        page,
+    )
+        .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct SignIn {
+    #[serde(default)]
+    password: String,
+    remember: Option<String>,
+}
+
+async fn sign_in(login: &Login, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let form = axum::Form::<SignIn>::from_request(req, &()).await;
+    let Some(form) = form.ok().filter(|f| same(&f.password, &login.password)) else {
+        log::warn!("sign-in with a wrong password");
+        // Slows down guessing.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        return login_page(true);
+    };
+    let cookie = login.cookie(&headers, form.remember.is_some());
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (header::LOCATION, "./".to_string()),
+            (header::SET_COOKIE, cookie),
+        ],
+    )
+        .into_response()
+}
+
+fn sign_out(login: &Login, headers: &HeaderMap) -> Response {
+    if let Some((id, expires)) = login.current_session(headers, now()) {
+        login.revoke(id, expires);
+    }
+    let cookie = format!(
+        "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}",
+        secure(headers)
+    );
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+}
+
+/// Middleware for every route: a request without the password gets the login page (or, from
+/// a program, 401 with a Basic challenge) instead of the handler's answer.
 pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) -> Response {
+    if req.method() == Method::POST {
+        match req.uri().path() {
+            "/login" => return sign_in(&login, req).await,
+            "/logout" => return sign_out(&login, req.headers()),
+            _ => {}
+        }
+    }
     if login.admits(req.uri(), req.headers()) {
-        return next.run(req).await;
+        // Opening the page with the password signs the browser in. Public paths are
+        // admitted without one, so being admitted is not enough to get a session.
+        let sign_in = matches!(req.uri().path(), "/" | "/index.html")
+            && login.has_password(req.uri(), req.headers());
+        let cookie = sign_in.then(|| login.cookie(req.headers(), true));
+        let mut resp = next.run(req).await;
+        if let Some(v) = cookie.and_then(|c| c.parse().ok()) {
+            resp.headers_mut().append(header::SET_COOKIE, v);
+        }
+        return resp;
+    }
+    let has = |name, part| {
+        req.headers()
+            .get(name)
+            .and_then(|v: &header::HeaderValue| v.to_str().ok())
+            .is_some_and(|v| v.contains(part))
+    };
+    if has(header::ACCEPT, "text/html") {
+        return login_page(false);
+    }
+    // The page's own requests after a session ended: a challenge would make the browser
+    // open its password prompt over the page, which reloads to the login page itself.
+    if req.headers().contains_key("sec-fetch-mode") {
+        return (StatusCode::UNAUTHORIZED, "sign in again").into_response();
     }
     log::debug!("no password: {} {}", req.method(), req.uri().path());
     (
@@ -227,6 +432,45 @@ mod tests {
         assert!(admitted(&login, &format!("/?stats&token={encoded}"), None));
         assert!(admitted(&login, &format!("/ws?token={pw}"), None));
         assert!(!admitted(&login, &format!("/ws?token={}", &pw[1..]), None));
+    }
+
+    #[test]
+    fn sessions_need_the_password_and_run_out() {
+        let (login, pw) = with_random_password(Some("ubuntu"));
+        let cookie = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(
+                header::COOKIE,
+                format!("a=b; voxl_session={v}").parse().unwrap(),
+            );
+            h
+        };
+        let good = login.session(1000);
+        assert!(login.has_session(&cookie(&good), 999));
+        assert!(!login.has_session(&cookie(&good), 1000));
+        // A later expiry with the old signature, and values nobody signed.
+        assert_ne!(good, login.session(1000));
+        let forged = good.replacen("1000", "2000", 1);
+        for bad in [forged.as_str(), "", "2000.", "2000"] {
+            assert!(!login.has_session(&cookie(bad), 999), "{bad}");
+        }
+        // Restarting with the same password keeps sessions; changing it ends them.
+        let again = Login::new(Some("ubuntu".into()), pw.clone());
+        assert!(again.has_session(&cookie(&good), 999));
+        let changed = Login::new(Some("ubuntu".into()), format!("{pw}x"));
+        assert!(!changed.has_session(&cookie(&good), 999));
+        // Signing out ends that session only.
+        let other = login.session(1000);
+        let (id, _) = login.current_session(&cookie(&good), 999).unwrap();
+        login.revoke(id, now() + 60);
+        assert!(!login.has_session(&cookie(&good), 999));
+        assert!(login.has_session(&cookie(&other), 999));
+        // Public paths are served without the password but don't count as having it.
+        let none = HeaderMap::new();
+        for path in PUBLIC {
+            let uri: Uri = path.parse().unwrap();
+            assert!(login.admits(&uri, &none) && !login.has_password(&uri, &none));
+        }
     }
 
     #[test]

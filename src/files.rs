@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 pub struct Files {
     pub root: PathBuf,
@@ -26,6 +26,102 @@ pub struct Files {
     pub max_upload_bytes: u64,
     #[cfg(target_os = "linux")]
     pub drops: crate::file_drop::Batches,
+    pub chunked: Chunked,
+}
+
+/// Uploads sent in pieces, by the id the page made up for each. Proxies limit how big a
+/// request may be (Cloudflare: 100 MB), and a piece can be sent again when a connection
+/// breaks.
+#[derive(Default)]
+pub struct Chunked(parking_lot::Mutex<HashMap<String, (Arc<Piece>, Instant)>>);
+
+/// One upload's lock, so a retry waits for the request it replaces, holding the reply once
+/// the file is complete: the page may ask again if that reply got lost.
+type Piece = tokio::sync::Mutex<Option<String>>;
+
+const PART_TTL: Duration = Duration::from_secs(24 * 3600);
+
+impl Chunked {
+    fn get(&self, id: &str) -> Arc<Piece> {
+        let mut all = self.0.lock();
+        all.retain(|_, (_, at)| at.elapsed() < PART_TTL);
+        let entry = all
+            .entry(id.to_string())
+            .or_insert_with(|| (Default::default(), Instant::now()));
+        entry.1 = Instant::now();
+        entry.0.clone()
+    }
+}
+
+/// Where a chunked upload collects its pieces.
+fn part_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!(".voxl-{id}.part"))
+}
+
+/// Removes pieces of uploads that were given up long ago.
+async fn clean_parts(dir: &Path) {
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(e)) = rd.next_entry().await {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let old = match e.metadata().await.and_then(|m| m.modified()) {
+            Ok(t) => t.elapsed().is_ok_and(|a| a > PART_TTL),
+            Err(_) => false,
+        };
+        if old && name.starts_with(".voxl-") && name.ends_with(".part") {
+            let _ = tokio::fs::remove_file(e.path()).await;
+        }
+    }
+}
+
+/// Where pasted files go, in the upload folder: one folder per paste, so files keep their
+/// names. The page asks for it (see paste.ts). A paste on the desktop copies them from
+/// here, so they are removed after a while.
+const CLIPBOARD_DIR: &str = ".voxl-clipboard";
+const CLIPBOARD_TTL: Duration = Duration::from_secs(24 * 3600);
+/// Older pastes go early when all of them together take more than this.
+const CLIPBOARD_BYTES: u64 = 1 << 30;
+
+/// Bytes in a folder; links are not followed.
+fn tree_size(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter_map(|e| Some((e.path(), std::fs::symlink_metadata(e.path()).ok()?)))
+        .map(|(p, m)| if m.is_dir() { tree_size(&p) } else { m.len() })
+        .sum()
+}
+
+/// Removes pastes older than `ttl`, then the oldest ones until the rest fit in `max`
+/// bytes. The latest is only removed for its age: it may be on its way to an application.
+fn sweep_pastes(dir: &Path, ttl: Duration, max: u64) {
+    // Only a folder of our own, never what a link points to.
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut pastes: Vec<_> = rd
+        .flatten()
+        .filter_map(|e| {
+            let m = std::fs::symlink_metadata(e.path()).ok()?;
+            m.is_dir().then_some((m.modified().ok()?, e.path()))
+        })
+        .collect();
+    pastes.sort_by(|a, b| b.cmp(a));
+    let mut total = 0;
+    for (i, (at, path)) in pastes.iter().enumerate() {
+        total += tree_size(path);
+        let old = at.elapsed().is_ok_and(|a| a > ttl);
+        if old || (i > 0 && total > max) {
+            if let Err(e) = std::fs::remove_dir_all(path) {
+                log::warn!("could not remove an old paste: {e}");
+            }
+        }
+    }
 }
 
 /// Uploads must carry this header. Browsers only send custom headers cross-origin
@@ -144,6 +240,11 @@ pub async fn download(State(f): State<Arc<Files>>, Query(q): Q) -> Response {
         Ok(p) => p,
         Err(e) => return e,
     };
+    send(path).await
+}
+
+/// A file, or a folder as a zip, as a download.
+pub async fn send(path: PathBuf) -> Response {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -460,6 +561,12 @@ pub async fn upload(
             _ => return err(StatusCode::FORBIDDEN, "outside the shared folder"),
         }
     }
+    if let Some(id) = q.get("id") {
+        if !upload_id(id) {
+            return err(StatusCode::BAD_REQUEST, "invalid upload");
+        }
+        return upload_piece(&f, &q, &headers, body, &dir, name, id).await;
+    }
     // Write to a hidden temporary file and rename once complete, so nothing in the
     // VM sees (or opens) a half-uploaded file.
     let part = dir.join(format!(
@@ -467,12 +574,12 @@ pub async fn upload(
         std::process::id(),
         UPLOADS.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut out = match tokio::fs::OpenOptions::new()
+    let open = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&part)
-        .await
-    {
+        .await;
+    let mut out = match open {
         Ok(o) => o,
         Err(e) => {
             return err(
@@ -481,69 +588,285 @@ pub async fn upload(
             )
         }
     };
-    let mut written: u64 = 0;
-    let mut stream = body.into_data_stream();
-    let result: Result<(), Response> = async {
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| err(StatusCode::BAD_REQUEST, "upload interrupted"))?;
-            written += chunk.len() as u64;
-            if f.max_upload_bytes > 0 && written > f.max_upload_bytes {
-                return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file is too large"));
-            }
-            out.write_all(&chunk).await.map_err(|e| {
-                err(
-                    StatusCode::INSUFFICIENT_STORAGE,
-                    &format!("cannot write: {e}"),
-                )
-            })?;
-        }
-        out.flush().await.map_err(|e| {
-            err(
-                StatusCode::INSUFFICIENT_STORAGE,
-                &format!("cannot write: {e}"),
-            )
-        })?;
-        Ok(())
-    }
-    .await;
-    #[cfg(target_os = "linux")]
-    let drop_file = headers
-        .get(crate::file_drop::BATCH_HEADER)
-        .and_then(|h| h.to_str().ok());
-    #[cfg(target_os = "linux")]
-    let uploaded_metadata = if result.is_ok() && drop_file.is_some() {
-        out.metadata().await.ok()
-    } else {
-        None
-    };
-    drop(out);
-    if let Err(e) = result {
+    if let Err(e) = receive(&mut out, body, limit(f.max_upload_bytes)).await {
+        drop(out);
         let _ = tokio::fs::remove_file(&part).await;
         return e;
     }
-    let dest = unique(&dir, name);
-    if let Err(e) = tokio::fs::rename(&part, &dest).await {
-        let _ = tokio::fs::remove_file(&part).await;
-        return err(
+    match finish(&f, &headers, out, &part, &dir, name).await {
+        Ok(body) => json(body),
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            e
+        }
+    }
+}
+
+fn limit(max: u64) -> u64 {
+    if max > 0 {
+        max
+    } else {
+        u64::MAX
+    }
+}
+
+fn json(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+fn cannot_write(e: std::io::Error) -> Response {
+    err(
+        StatusCode::INSUFFICIENT_STORAGE,
+        &format!("cannot write: {e}"),
+    )
+}
+
+/// Writes a request's body to `out`: at most `max` bytes.
+async fn receive(out: &mut tokio::fs::File, body: Body, max: u64) -> Result<u64, Response> {
+    let mut written: u64 = 0;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| err(StatusCode::BAD_REQUEST, "upload interrupted"))?;
+        written += chunk.len() as u64;
+        if written > max {
+            return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file is too large"));
+        }
+        out.write_all(&chunk).await.map_err(cannot_write)?;
+    }
+    out.flush().await.map_err(cannot_write)?;
+    Ok(written)
+}
+
+/// Gives a complete upload its name; returns the reply.
+#[allow(clippy::result_large_err)]
+async fn finish(
+    f: &Files,
+    headers: &HeaderMap,
+    out: tokio::fs::File,
+    part: &Path,
+    dir: &Path,
+    name: &str,
+) -> Result<String, Response> {
+    let metadata = out.metadata().await.map_err(cannot_write)?;
+    drop(out);
+    let dest = unique(dir, name);
+    tokio::fs::rename(part, &dest).await.map_err(|e| {
+        err(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("cannot save: {e}"),
-        );
-    }
-    log::info!("uploaded {} ({written} bytes)", dest.display());
-    let body = serde_json::json!({ "path": f.rel(&dest).trim_start_matches('/'), "size": written });
+        )
+    })?;
+    log::info!("uploaded {} ({} bytes)", dest.display(), metadata.len());
+    #[allow(unused_mut)]
+    let mut body =
+        serde_json::json!({ "path": f.rel(&dest).trim_start_matches('/'), "size": metadata.len() });
     #[cfg(target_os = "linux")]
-    let body = {
-        let mut body = body;
-        if let Some((batch, metadata)) = drop_file.zip(uploaded_metadata) {
-            if let Some(receipt) = f.drops.record(batch, dest, &metadata) {
-                body["dropReceipt"] = receipt.into();
-            }
+    if let Some(batch) = headers
+        .get(crate::file_drop::BATCH_HEADER)
+        .and_then(|h| h.to_str().ok())
+    {
+        if let Some(receipt) = f.drops.record(batch, dest, &metadata) {
+            body["dropReceipt"] = receipt.into();
         }
-        body
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = headers;
+    Ok(body.to_string())
+}
+
+/// One piece of a chunked upload: `offset` is where it goes, `total` the file's size.
+/// Sending a piece again just writes it again.
+async fn upload_piece(
+    f: &Files,
+    q: &HashMap<String, String>,
+    headers: &HeaderMap,
+    body: Body,
+    dir: &Path,
+    name: &str,
+    id: &str,
+) -> Response {
+    let number = |k: &str| q.get(k).and_then(|v| v.parse::<u64>().ok());
+    let (Some(offset), Some(total)) = (number("offset"), number("total")) else {
+        return err(StatusCode::BAD_REQUEST, "invalid piece");
     };
-    (
-        [(header::CONTENT_TYPE, "application/json")],
-        body.to_string(),
+    if total > limit(f.max_upload_bytes) {
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "file is too large");
+    }
+    let piece = f.chunked.get(id);
+    let mut done = piece.lock().await;
+    if let Some(reply) = &*done {
+        return json(reply.clone());
+    }
+    let part = part_path(dir, id);
+    if offset == 0 {
+        clean_parts(dir).await;
+    }
+    let open = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create(offset == 0)
+        .truncate(offset == 0)
+        .open(&part)
+        .await;
+    let mut out = match open {
+        Ok(o) => o,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return err(StatusCode::CONFLICT, "the upload is gone, start over")
+        }
+        Err(e) => return cannot_write(e),
+    };
+    if !out.metadata().await.is_ok_and(|m| m.len() >= offset) {
+        return err(StatusCode::CONFLICT, "a piece is missing, start over");
+    }
+    // Drops what an interrupted try of this piece left.
+    if let Err(e) = out.set_len(offset).await {
+        return cannot_write(e);
+    }
+    if let Err(e) = out.seek(std::io::SeekFrom::Start(offset)).await {
+        return cannot_write(e);
+    }
+    let written = match receive(&mut out, body, total.saturating_sub(offset)).await {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    if offset + written < total {
+        return json(serde_json::json!({ "offset": offset + written }).to_string());
+    }
+    match finish(f, headers, out, &part, dir, name).await {
+        Ok(reply) => {
+            *done = Some(reply.clone());
+            json(reply)
+        }
+        Err(e) => e,
+    }
+}
+
+/// Gives up a chunked upload.
+pub async fn cancel_upload(
+    State(f): State<Arc<Files>>,
+    Query(q): Q,
+    headers: HeaderMap,
+) -> Response {
+    if !f.upload || !headers.contains_key(UPLOAD_HEADER) {
+        return err(StatusCode::FORBIDDEN, "uploads are disabled");
+    }
+    let Some(id) = q.get("id").filter(|id| upload_id(id)) else {
+        return err(StatusCode::BAD_REQUEST, "invalid upload");
+    };
+    let rel = q.get("path").unwrap_or(&f.default_dir);
+    let sub = q.get("sub").map_or("", String::as_str);
+    // The shared folder itself is "", which must not turn the path absolute.
+    let dir = match f.resolve(format!("{rel}/{sub}").trim_start_matches('/'), true) {
+        Ok(d) => d,
+        Err(e) => return e,
+    };
+    let piece = f.chunked.get(id);
+    let _lock = piece.lock().await;
+    let _ = tokio::fs::remove_file(part_path(&dir, id)).await;
+    json("{}".into())
+}
+
+fn upload_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[derive(serde::Deserialize)]
+pub struct TrashRequest {
+    path: String,
+}
+
+/// Moves a file to the desktop's trash, where its file manager can restore it.
+#[cfg(target_os = "linux")]
+pub async fn trash(
+    State(f): State<Arc<Files>>,
+    headers: HeaderMap,
+    axum::Json(r): axum::Json<TrashRequest>,
+) -> Response {
+    if !f.upload || !headers.contains_key(UPLOAD_HEADER) {
+        return err(StatusCode::FORBIDDEN, "changing files is disabled");
+    }
+    let path = match f.resolve(&r.path, true) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    if !path.is_file() {
+        return err(StatusCode::BAD_REQUEST, "not a file");
+    }
+    let run = tokio::process::Command::new("gio")
+        .args(["trash", "--"])
+        .arg(&path)
+        .kill_on_drop(true)
+        .output();
+    let failed = match tokio::time::timeout(Duration::from_secs(15), run).await {
+        Ok(Ok(o)) if o.status.success() => return json("{}".into()),
+        Ok(Ok(o)) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "timed out".into(),
+    };
+    log::warn!("trash {}: {failed}", path.display());
+    err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "cannot move the file to the trash",
     )
-        .into_response()
+}
+
+impl Files {
+    /// Removes pasted files that are no longer needed.
+    pub fn sweep(&self) {
+        let dir = self.root.join(&self.default_dir).join(CLIPBOARD_DIR);
+        sweep_pastes(&dir, CLIPBOARD_TTL, CLIPBOARD_BYTES);
+    }
+
+    /// The files behind paths an upload returned; `None` if one is gone.
+    pub fn uploaded(&self, paths: &[String]) -> Option<Vec<String>> {
+        paths
+            .iter()
+            .map(|p| {
+                let p = self.resolve(p, true).ok().filter(|p| p.is_file())?;
+                Some(p.to_string_lossy().into_owned())
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_pastes_are_removed_and_nothing_else() {
+        let root = std::env::temp_dir().join(format!("voxl-pastes-{}", std::process::id()));
+        let dir = root.join(CLIPBOARD_DIR);
+        let keep = root.join("keep.txt");
+        let paste = |name: &str, bytes: usize, age_h: u64| {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("a.txt"), vec![0; bytes]).unwrap();
+            let at = std::time::SystemTime::now() - Duration::from_secs(age_h * 3600);
+            std::fs::File::open(&d).unwrap().set_modified(at).unwrap();
+        };
+        paste("expired", 1, 25);
+        paste("oldest", 60, 3);
+        paste("older", 60, 2);
+        paste("latest", 60, 1);
+        std::fs::write(&keep, "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&root, dir.join("latest/link")).unwrap();
+        let left = || {
+            let mut v: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        sweep_pastes(&dir, CLIPBOARD_TTL, 10_000);
+        assert_eq!(left(), ["latest", "older", "oldest"]);
+        // Too much altogether: oldest first, and never the latest.
+        sweep_pastes(&dir, CLIPBOARD_TTL, 500);
+        sweep_pastes(&dir, CLIPBOARD_TTL, 0);
+        assert_eq!(left(), ["latest"]);
+        sweep_pastes(&dir, Duration::ZERO, 10_000);
+        assert!(left().is_empty() && keep.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

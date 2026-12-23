@@ -27,11 +27,14 @@ mod login;
 mod mac;
 mod mic;
 mod mp4;
+#[cfg(target_os = "linux")]
+mod phone;
 mod record;
 #[cfg(target_os = "linux")]
 mod screen;
 mod server;
 mod tls;
+mod tuning;
 mod video;
 mod wait;
 #[cfg(windows)]
@@ -195,13 +198,20 @@ async fn serve(a: HashMap<String, String>) {
     };
 
     let hub = hub::Hub::new();
+    let audio_bitrate = range_max(a.get("audio-bitrate"), 128000.0) as i32;
+    let _ = hub
+        .tuning
+        .set(tuning::Tuning::new(&vcfg, audio_bitrate, ncpu));
     // --read-only: the viewer watches the desktop, it does not drive it. Only the
     // commands watching needs are accepted (see server::READ_ONLY_COMMANDS), uploads
     // are refused, and the page hides the controls that would send anything else.
     let read_only = truthy(a.get("read-only"), false);
     // --enable-resize (as in selkies): clients resize the desktop to their window. Not
     // for read-only viewers: a new size changes the desktop for everyone.
-    let enable_resize = truthy(a.get("enable-resize"), false);
+    // "phone": only phones do, and desktop browsers get the old size back (phone.rs).
+    let phone_resize =
+        cfg!(target_os = "linux") && a.get("enable-resize").is_some_and(|v| v == "phone");
+    let enable_resize = phone_resize || truthy(a.get("enable-resize"), false);
     if enable_resize && read_only {
         log::warn!("--enable-resize is ignored with --read-only: viewers can't resize the desktop");
     }
@@ -272,8 +282,7 @@ async fn serve(a: HashMap<String, String>) {
             .get("audio-device-name")
             .cloned()
             .unwrap_or_else(|| "output.monitor".into());
-        let br = range_max(a.get("audio-bitrate"), 128000.0) as i32;
-        audio::spawn(dev, br, hub.clone());
+        audio::spawn(dev, audio_bitrate, hub.clone());
     }
 
     // --file-transfers=upload,download (as in selkies); "none" turns both off.
@@ -291,6 +300,7 @@ async fn serve(a: HashMap<String, String>) {
     let files = std::sync::Arc::new(files::Files {
         #[cfg(target_os = "linux")]
         drops: Default::default(),
+        chunked: Default::default(),
         root,
         // Uploading writes to the desktop, so a read-only viewer does not get it.
         upload: !read_only && transfers.split(',').any(|t| t.trim() == "upload"),
@@ -304,6 +314,13 @@ async fn serve(a: HashMap<String, String>) {
         max_upload_bytes: (range_max(a.get("max-upload-mb"), 0.0) * 1048576.0) as u64,
     });
     log::info!("file transfer: {transfers} under {}", files.root.display());
+    if files.upload {
+        let files = files.clone();
+        std::thread::spawn(move || loop {
+            files.sweep();
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        });
+    }
     // --microphone-enabled (as in selkies): browser microphone -> a FIFO that a
     // PulseAudio module-pipe-source reads as the VM's microphone, or on macOS an
     // output device that loops back to an input (BlackHole and the like).
@@ -341,7 +358,7 @@ async fn serve(a: HashMap<String, String>) {
         if resize_on {
             extra.insert(
                 "resize".into(),
-                serde_json::json!({ "scale": resize_scale }),
+                serde_json::json!({ "scale": resize_scale, "phone": phone_resize }),
             );
         }
     }
@@ -351,6 +368,8 @@ async fn serve(a: HashMap<String, String>) {
             log::error!("{e}");
             std::process::exit(1);
         });
+    #[cfg(target_os = "linux")]
+    let phone_display = display.clone();
     let state = server::AppState {
         hub: hub.clone(),
         audio: audio_on,
@@ -360,6 +379,8 @@ async fn serve(a: HashMap<String, String>) {
         display,
         mic,
         resize: enable_resize && !read_only,
+        #[cfg(target_os = "linux")]
+        phone: (phone_resize && resize_on).then(|| phone::Phone::new(phone_display)),
         read_only,
         // GET /screenshot, /record; --max-record-seconds caps a recording's length.
         recorder: record::Recorder::new(

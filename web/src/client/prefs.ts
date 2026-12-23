@@ -1,0 +1,36 @@
+// What this browser remembers about how it uses the desktop.
+export interface Prefs {
+	/** Wheel and trackpad scrolling: speed, and direction. */
+	speed: number;
+	reverse: boolean;
+	/** Send input method text through the desktop's clipboard instead of typing it. */
+	pasteIme: boolean;
+	/** The low-data picture: gray and coarser. */
+	eco: boolean;
+}
+
+/** The key the first version of the wheel settings used; the rest joined them there. */
+const KEY = 'voxl-wheel';
+export const SPEEDS = [0.5, 1, 2, 3];
+
+function load(): Prefs {
+	let saved: Partial<Prefs> | null = null;
+	try {
+		saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+	} catch {}
+	return {
+		speed: SPEEDS.find((s) => s === saved?.speed) ?? 1,
+		reverse: !!saved?.reverse,
+		pasteIme: !!saved?.pasteIme,
+		eco: !!saved?.eco,
+	};
+}
+
+export const prefs = load();
+
+export function savePrefs(change: Partial<Prefs>) {
+	Object.assign(prefs, change);
+	try {
+		localStorage.setItem(KEY, JSON.stringify(prefs));
+	} catch {}
+}

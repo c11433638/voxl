@@ -4,6 +4,7 @@
 import type { FilesConfig } from '../protocol';
 import type { App } from './app';
 import { el } from './app';
+import { CHANGES, fileUrl, uploadFile } from './transfer';
 
 interface Entry {
 	name: string;
@@ -46,6 +47,7 @@ interface Upload {
 	row: HTMLElement;
 	group?: Group;
 	batch?: DropBatch;
+	stop: AbortController;
 }
 
 // Icons from the Tembo UI package's icon set (16px with 2px padding).
@@ -64,10 +66,7 @@ const ICON_CHEVRON = svg(
 	'<path d="M10 16L13.2929 12.7071C13.6834 12.3166 13.6834 11.6834 13.2929 11.2929L10 8"/>'
 );
 
-// The password from a sign-in link (/?token=...), passed on as the socket gets it.
-const token = new URLSearchParams(location.search).get('token');
-const api = (op: string, q: Record<string, string>) =>
-	`files/${op}?${new URLSearchParams(token ? { ...q, token } : q)}`;
+const api = fileUrl;
 const label = (p: string) => (p ? p.split('/').pop()! : 'Home');
 const join = (a: string, b: string) => (a ? a + '/' : '') + b;
 const size = (n: number) =>
@@ -278,6 +277,18 @@ export function createFiles(app: App) {
 			row.querySelector('.f-meta')!.textContent = en.dir
 				? when(en.mtime)
 				: `${size(en.size)} · ${when(en.mtime)}`;
+			if (!en.dir && cfg?.upload) {
+				const b = document.createElement('button');
+				b.className = 'f-trash';
+				b.type = 'button';
+				b.textContent = '删除';
+				b.title = `把 ${en.name} 移到垃圾桶`;
+				b.addEventListener('click', (e) => {
+					e.stopPropagation();
+					trash(join(cwd, en.name), en.name);
+				});
+				row.append(b);
+			}
 			row.title = en.dir
 				? `Open ${en.name}`
 				: cfg?.download
@@ -291,6 +302,39 @@ export function createFiles(app: App) {
 			list.append(row);
 		}
 		list.scrollTop = top;
+	}
+
+	/** Asks in the panel's footer, then moves the file to the desktop's trash. */
+	function trash(path: string, name: string) {
+		const ask = document.createElement('div');
+		ask.className = 'f-ask';
+		const text = document.createElement('span');
+		text.textContent = `把“${name}”移到垃圾桶?`;
+		const yes = document.createElement('button');
+		yes.type = 'button';
+		yes.textContent = '移到垃圾桶';
+		const no = document.createElement('button');
+		no.type = 'button';
+		no.textContent = '取消';
+		no.addEventListener('click', () => ask.remove());
+		yes.addEventListener('click', async () => {
+			yes.disabled = true;
+			const r = await fetch(api('trash'), {
+				method: 'POST',
+				headers: { ...CHANGES, 'Content-Type': 'application/json' },
+				body: JSON.stringify({ path }),
+			}).catch(() => null);
+			if (r?.ok) ask.remove();
+			else {
+				text.textContent = `没能移动“${name}”。`;
+				yes.remove();
+			}
+			load(cwd, true);
+		});
+		ask.append(text, yes, no);
+		panel.querySelector('.f-ask')?.remove();
+		footer.before(ask);
+		no.focus();
 	}
 
 	function download(path: string) {
@@ -345,6 +389,7 @@ export function createFiles(app: App) {
 		if (!cfg?.upload) return;
 		if (!batch) open();
 		const groups = new Map<string, Group>();
+		const stops = new Map<Group, AbortController>();
 		for (const { f, sub } of picked) {
 			const top = sub.split('/')[0];
 			let group = top ? groups.get(top) : undefined;
@@ -360,6 +405,11 @@ export function createFiles(app: App) {
 				};
 				groups.set(top, group);
 			}
+			let stop = group && stops.get(group);
+			if (!stop) {
+				stop = new AbortController();
+				if (group) stops.set(group, stop);
+			}
 			if (group) {
 				group.files++;
 				group.bytes += f.size;
@@ -371,10 +421,20 @@ export function createFiles(app: App) {
 				batch,
 				row: group?.row ?? newRow(f.name),
 				group,
+				stop,
 			});
 		}
 		for (const g of groups.values()) groupStatus(g);
-		pump();
+		for (const { row, stop } of queue) {
+			if (row.querySelector('.f-cancel')) continue;
+			const b = document.createElement('button');
+			b.type = 'button';
+			b.className = 'f-cancel';
+			b.textContent = '取消';
+			b.addEventListener('click', () => stop.abort());
+			row.querySelector('.f-up-top')!.append(b);
+		}
+		void pump();
 	}
 	function newRow(name: string) {
 		const row = document.createElement('div');
@@ -426,73 +486,54 @@ export function createFiles(app: App) {
 			6000
 		);
 	}
-	function pump() {
+	async function pump() {
 		const u = busy ? undefined : queue.shift();
 		if (!u) return;
 		busy = true;
 		const bar = u.row.querySelector<HTMLElement>('.f-bar i')!;
-		const xhr = new XMLHttpRequest();
-		const finish = (saved = false, receipt?: string) => {
-			if (u.batch) {
-				if (saved) u.batch.saved++;
-				else u.batch.failed++;
-				if (receipt) u.batch.receipts.push(receipt);
-				if (--u.batch.remaining === 0) void finishDrop(u.batch);
-			}
-			busy = false;
-			pump();
-		};
-		const q: Record<string, string> = { path: u.dir, name: u.f.name };
-		if (u.sub) q.sub = u.sub;
-		xhr.open('PUT', api('upload', q));
-		// Required by the server: browsers only send custom headers cross-origin after a
-		// CORS preflight, which it never answers, so other sites can't upload.
-		xhr.setRequestHeader('X-Voxl-Upload', '1');
-		if (u.batch?.id) xhr.setRequestHeader('X-Voxl-Drop-Batch', u.batch.id);
 		const g = u.group;
-		xhr.upload.addEventListener('progress', (e) => {
-			if (!e.lengthComputable) return;
-			if (g) return groupStatus(g, e.loaded);
-			bar.style.width = `${(e.loaded / e.total) * 100}%`;
-			status(
-				u.row,
-				`${Math.floor((e.loaded / e.total) * 100)}% of ${size(e.total)}`
-			);
-		});
-		xhr.addEventListener('load', () => {
-			let d: { path?: string; dropReceipt?: string; error?: string } = {};
-			try {
-				d = JSON.parse(xhr.responseText);
-			} catch {}
+		let receipt: string | undefined;
+		let ok = false;
+		try {
+			const d = await uploadFile(u.f, {
+				dir: u.dir,
+				sub: u.sub,
+				batch: u.batch?.id,
+				signal: u.stop.signal,
+				progress(sent) {
+					if (g) return groupStatus(g, sent);
+					const pct = u.f.size ? (sent / u.f.size) * 100 : 100;
+					bar.style.width = `${pct}%`;
+					status(u.row, `${Math.floor(pct)}% of ${size(u.f.size)}`);
+				},
+			});
+			ok = true;
+			receipt = d.dropReceipt;
 			if (g) {
-				if (xhr.status === 200) {
-					g.done++;
-					g.sent += u.f.size;
-				} else g.failed++;
+				g.done++;
+				g.sent += u.f.size;
 				groupStatus(g);
-				groupFinished(g, u.dir);
-				if (xhr.status === 200 && u.dir === cwd) load(cwd, true);
-			} else if (xhr.status === 200) {
+			} else {
 				const saved = (d.path || '').split('/').pop();
 				if (saved && saved !== u.f.name)
 					u.row.querySelector('.f-name')!.textContent = saved;
 				status(u.row, `Uploaded to ${label(u.dir)}`, 'done');
-				if (u.dir === cwd) load(cwd, true);
 				setTimeout(() => u.row.remove(), 6000);
-			} else status(u.row, d.error || `Failed (${xhr.status})`, 'err');
-			finish(
-				xhr.status === 200,
-				xhr.status === 200 ? d.dropReceipt : undefined
-			);
-		});
-		xhr.addEventListener('error', () => {
-			if (g) {
-				g.failed++;
-				groupFinished(g, u.dir);
-			} else status(u.row, 'Connection lost', 'err');
-			finish();
-		});
-		xhr.send(u.f);
+			}
+			if (u.dir === cwd) load(cwd, true);
+		} catch (e) {
+			if (g) g.failed++;
+			else status(u.row, e instanceof Error ? e.message : '上传失败', 'err');
+		}
+		if (g) groupFinished(g, u.dir);
+		if (u.batch) {
+			if (ok) u.batch.saved++;
+			else u.batch.failed++;
+			if (receipt) u.batch.receipts.push(receipt);
+			if (--u.batch.remaining === 0) void finishDrop(u.batch);
+		}
+		busy = false;
+		void pump();
 	}
 
 	el('files-btn').addEventListener('click', () =>

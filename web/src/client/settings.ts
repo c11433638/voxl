@@ -1,0 +1,187 @@
+// The settings button in the toolbar: scrolling, input, picture, common shortcuts and
+// the connection.
+import { cmd, type Tuning, type TuningValues } from '../protocol';
+import type { App } from './app';
+import type { Keyboard } from './keyboard';
+import { notice } from './notice';
+import { prefs, savePrefs, SPEEDS } from './prefs';
+import type { Session } from './session';
+
+const mbps = (kbps: number) => `${kbps / 1000} Mbps`;
+/** Choices for each shared setting; the best quality and the most data come first. */
+const TUNING: [
+	key: keyof TuningValues,
+	label: string,
+	choices: [value: number, text: string][],
+	text: (value: number) => string,
+][] = [
+	['fps', '帧率上限', [60, 45, 30, 24, 15, 10].map((v) => [v, `${v}`]), String],
+	[
+		'crf',
+		'动态画质',
+		[
+			[18, '最高'],
+			[21, '高'],
+			[24, '标准'],
+			[28, '低'],
+			[32, '最低'],
+		],
+		(v) => `CRF ${v}`,
+	],
+	[
+		'stillCrf',
+		'静止画质',
+		[
+			[12, '最高'],
+			[16, '标准'],
+			[20, '低'],
+			[24, '最低'],
+		],
+		(v) => `CRF ${v}`,
+	],
+	[
+		'maxKbps',
+		'带宽上限',
+		[30000, 20000, 10000, 6000, 3000, 1500].map((v) => [v, mbps(v)]),
+		mbps,
+	],
+	[
+		'minKbps',
+		'带宽下限',
+		[3000, 1500, 800, 300].map((v) => [v, mbps(v)]),
+		mbps,
+	],
+	['threads', '编码线程', [], String],
+	[
+		'audioKbps',
+		'声音码率',
+		[192, 128, 96, 64, 32].map((v) => [v, `${v} kbps`]),
+		(v) => `${v} kbps`,
+	],
+];
+
+export function setupSettings(app: App, keyboard: Keyboard, session: Session) {
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	btn.id = 'settings-btn';
+	btn.className = 'ib';
+	btn.title = '设置';
+	btn.setAttribute('aria-label', '设置');
+	btn.textContent = '⚙';
+	btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+	const panel = document.createElement('div');
+	panel.id = 'settings';
+	panel.hidden = true;
+
+	const row = (text: string, control: HTMLElement) => {
+		const l = document.createElement('label');
+		l.append(control, text);
+		panel.append(l);
+	};
+	const check = (text: string, on: boolean, change: (on: boolean) => void) => {
+		const box = document.createElement('input');
+		box.type = 'checkbox';
+		box.checked = on;
+		box.addEventListener('change', () => change(box.checked));
+		row(text, box);
+	};
+	const action = (text: string, run: () => unknown) => {
+		const b = document.createElement('button');
+		b.type = 'button';
+		b.textContent = text;
+		b.addEventListener('click', () => {
+			panel.hidden = true;
+			run();
+		});
+		panel.append(b);
+	};
+
+	const speed = document.createElement('select');
+	for (const s of SPEEDS) speed.add(new Option(`${s}×`, `${s}`));
+	speed.value = `${prefs.speed}`;
+	speed.addEventListener('change', () =>
+		savePrefs({ speed: Number(speed.value) })
+	);
+	row('滚动速度', speed);
+	check('反转滚动方向', prefs.reverse, (reverse) => savePrefs({ reverse }));
+	check('用粘贴方式输入中文(终端里别开)', prefs.pasteIme, (pasteIme) =>
+		savePrefs({ pasteIme })
+	);
+	check('灰度省流模式', prefs.eco, (eco) => {
+		savePrefs({ eco });
+		app.send(cmd.eco(eco));
+	});
+
+	const shared = document.createElement('details');
+	shared.hidden = true;
+	const title = document.createElement('summary');
+	title.textContent = '画面和声音(所有设备共用)';
+	shared.append(title);
+	panel.append(shared);
+	/** From each hello: what the server uses now; undefined when it can't be changed. */
+	function setTuning(t: Tuning | undefined, audio: boolean) {
+		shared.hidden = !t;
+		if (!t) return;
+		const rows = TUNING.filter(([key]) => audio || key !== 'audioKbps').map(
+			([key, label, choices, text]) => {
+				const values = new Map(choices);
+				if (key === 'threads')
+					for (let n = 1; n <= t.maxThreads; n++) values.set(n, `${n}`);
+				// The command line can say anything.
+				for (const v of [t.now[key], t.defaults[key]])
+					if (!values.has(v)) values.set(v, text(v));
+				const select = document.createElement('select');
+				for (const [v, name] of values)
+					select.add(
+						new Option(v === t.defaults[key] ? `${name}(默认)` : name, `${v}`)
+					);
+				select.value = `${t.now[key]}`;
+				select.addEventListener('change', () =>
+					app.send(cmd.tune({ [key]: Number(select.value) }))
+				);
+				const l = document.createElement('label');
+				l.append(select, label);
+				return l;
+			}
+		);
+		const reset = document.createElement('button');
+		reset.type = 'button';
+		reset.textContent = '恢复默认';
+		reset.addEventListener('click', () => app.send(cmd.tune(null)));
+		shared.replaceChildren(title, ...rows, reset);
+	}
+
+	// A phone has no keys for these; a computer's own keyboard does.
+	const touch = matchMedia('(pointer: coarse)').matches;
+	const shortcut = (text: string, keysym: number, shift = false) =>
+		action(text, () => {
+			keyboard.chord(keysym, shift ? ['ctrl', 'shift'] : ['ctrl']);
+			keyboard.focus();
+		});
+	if (touch) {
+		shortcut('Ctrl+C', 0x63);
+		shortcut('Ctrl+V', 0x76);
+		shortcut('Ctrl+Shift+C', 0x43, true);
+		shortcut('Ctrl+Shift+V', 0x56, true);
+		shortcut('Ctrl+A', 0x61);
+	}
+	action(touch ? '断开连接' : '断开连接 Ctrl+Alt+Shift+D', session.disconnect);
+	action('忘记浏览器登录', async () => {
+		if (!(await session.forget())) notice('没能退出登录,请检查网络后重试。');
+	});
+
+	btn.addEventListener('click', () => {
+		panel.hidden = !panel.hidden;
+	});
+	document.addEventListener(
+		'pointerdown',
+		(e) => {
+			const t = e.target as Node;
+			if (!panel.contains(t) && !btn.contains(t)) panel.hidden = true;
+		},
+		true
+	);
+	app.tools.append(btn);
+	document.body.append(panel);
+	return { setTuning };
+}

@@ -75,6 +75,12 @@ pub fn spawn(
     if let Some(s) = &screen {
         *hub.resize_max.lock() = Some(s.max());
     }
+    let base = cfg;
+    let tuned = move |hub: &Hub| match hub.tuning.get() {
+        Some(t) => t.apply(&base),
+        None => base.clone(),
+    };
+    let mut cfg = tuned(&hub);
     let mut p = build(&cfg, &hub)?;
     std::thread::Builder::new()
         .name("capture".into())
@@ -117,6 +123,8 @@ pub fn spawn(
                     log::warn!("resize to {w}x{h} failed: {e}");
                 }
             }
+            hub.retune.store(false, Ordering::Relaxed);
+            cfg = tuned(&hub);
             p = match build(&cfg, &hub) {
                 Ok(p) => p,
                 Err(e) => {
@@ -302,6 +310,11 @@ struct RateCtl {
 
 /// Starting point for a new session's bitrate cap (kbit/s).
 const START_KBPS: f64 = 8000.0;
+
+/// The low-data mode: bitrate cap and floor (kbit/s), and how much coarser it encodes.
+const ECO_MAX_KBPS: f64 = 1500.0;
+const ECO_MIN_KBPS: f64 = 300.0;
+const ECO_CRF: f32 = 8.0;
 
 impl RateCtl {
     fn new(max: f64, min: f64) -> Self {
@@ -558,7 +571,10 @@ fn capture_loop(
         if hub.display_req.lock().is_some() {
             return Ok(());
         }
-        if hub.resize_req.lock().is_some() || cap.needs_rebuild() {
+        if hub.resize_req.lock().is_some()
+            || hub.retune.load(Ordering::Relaxed)
+            || cap.needs_rebuild()
+        {
             return Ok(());
         }
         cap.pump()?;
@@ -596,8 +612,25 @@ fn capture_loop(
                 hub.target_kbps.store(rc.target as u32, Ordering::Relaxed);
             }
             had_clients = false;
+            hub.gray.store(false, Ordering::Relaxed);
             wait_any(&[cap.fd(), hub.waker.waitable()], 500);
             continue;
+        }
+        // One encoder serves everyone, so the low-data mode one viewer asks for applies to
+        // all who are watching.
+        let gray = clients.iter().any(|c| c.eco.load(Ordering::Relaxed));
+        if hub.gray.swap(gray, Ordering::Relaxed) != gray {
+            let (max, min) = (cfg.max_kbps as f64, cfg.min_kbps as f64);
+            rc = if gray {
+                RateCtl::new(max.min(ECO_MAX_KBPS), min.min(ECO_MIN_KBPS))
+            } else {
+                RateCtl::new(max, min)
+            };
+            // Both buffers hold the other mode's colors: convert and send everything.
+            pending = [Some(cap.full()), Some(cap.full())];
+            for c in &clients {
+                c.needs_keyframe.store(true, Ordering::Relaxed);
+            }
         }
         rc.update(&hub, &clients);
         let want_key = clients
@@ -722,6 +755,12 @@ fn capture_loop(
         pending[idx] = None;
         if let Some(t) = todo {
             cap.convert(&mut buf, t.y0 as usize, t.y1 as usize, cfg.convert_threads);
+            if gray {
+                let suv = buf.stride_uv();
+                let rows = t.y0 as usize / 2 * suv..(t.y1 as usize).div_ceil(2) * suv;
+                buf.u[rows.clone()].fill(128);
+                buf.v[rows].fill(128);
+            }
         }
         let t2 = Instant::now();
         hub.stats
@@ -1214,7 +1253,12 @@ fn encode_loop(
             continue;
         }
         let target = hub.target_kbps.load(Ordering::Relaxed);
-        let want_crf = if job.paintover { po_crf } else { crf };
+        let want_crf = match (hub.gray.load(Ordering::Relaxed), job.paintover) {
+            (false, false) => crf,
+            (false, true) => po_crf,
+            (true, false) => crf + ECO_CRF,
+            (true, true) => crf,
+        };
         // Each stripe may use up to twice its area share of the budget; the delay-based
         // controller reins the total in if several stripes move at once.
         let share = ((target as u64 * 2) / n as u64).max(target as u64 / n as u64 + 1) as u32;

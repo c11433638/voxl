@@ -56,7 +56,7 @@ Desktop (the X11 display in $DISPLAY):
                                 (default false)
   --microphone-fifo             FIFO a PulseAudio pipe source reads
                                 (default /tmp/voxl-mic.fifo)
-  --enable-resize               the desktop follows the viewer's window
+  --enable-resize               the desktop follows the viewer's window (phone: only a phone's)
                                 (default false)
   --resize-scale                desktop pixels per CSS pixel (default 1.5)
   --read-only                   viewers only watch (default false)

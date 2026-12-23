@@ -5,9 +5,21 @@ import { cmd } from '../protocol';
 import type { App } from './app';
 
 const DEBOUNCE_MS = 250;
+/** Touch screens with a side up to this (CSS px) are phones. */
+const PHONE_SIDE = 600;
+/** Apps need some room: many windows can't get narrower than about 500 pixels. */
+const MIN_DESK_SIDE = 640;
 
 export function createResize(app: App) {
 	let scale = 0;
+	/** Only phones resize the desktop; their windows are too small for one shown 1:1. */
+	let phoneOnly = false;
+	let connected = false;
+	const isPhone =
+		matchMedia('(pointer: coarse)').matches &&
+		Math.min(screen.width, screen.height) <= PHONE_SIDE;
+	/** The window's height without the on-screen keyboard, at its width. */
+	let full = { w: 0, h: 0 };
 	let last = '';
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	// ?scale= overrides the server's desktop-pixels-per-CSS-pixel (e.g. 2 for sharper text).
@@ -15,9 +27,13 @@ export function createResize(app: App) {
 
 	function send() {
 		if (!scale || !window.innerWidth || !window.innerHeight) return;
-		const s = override > 0 ? override : scale;
-		const w = Math.round(window.innerWidth * s);
-		const h = Math.round(window.innerHeight * s);
+		if (phoneOnly && !isPhone) return;
+		if (!app.kbd.dataset.soft || full.w !== window.innerWidth)
+			full = { w: window.innerWidth, h: window.innerHeight };
+		let s = override > 0 ? override : scale;
+		if (phoneOnly) s = Math.max(s, MIN_DESK_SIDE / Math.min(full.w, full.h));
+		const w = Math.round(full.w * s);
+		const h = Math.round(full.h * s);
 		const key = `${w},${h}`;
 		if (key === last) return;
 		last = key;
@@ -25,15 +41,33 @@ export function createResize(app: App) {
 	}
 
 	/** From each hello: whether the server resizes (and at what scale). */
-	function setup(cfg: { scale: number } | undefined) {
+	function setup(cfg: { scale: number; phone?: boolean } | undefined) {
 		scale = cfg?.scale ?? 0;
-		last = '';
-		send();
+		phoneOnly = !!cfg?.phone;
+		// Everyone gets a hello when the desktop changes size. Answering those would make
+		// a phone and a desktop browser undo each other's change forever.
+		if (phoneOnly && connected) return;
+		connected = true;
+		claim();
 	}
+	/** This viewer starts using the desktop: give it the size it wants. */
+	function claim() {
+		last = '';
+		if (phoneOnly && !isPhone) app.send(cmd.phoneDone);
+		else send();
+	}
+	document.addEventListener('visibilitychange', () => {
+		if (!document.hidden && phoneOnly && connected) claim();
+	});
 
 	window.addEventListener('resize', () => {
 		clearTimeout(timer);
 		timer = setTimeout(send, DEBOUNCE_MS);
 	});
-	return { setup };
+	return {
+		setup,
+		closed() {
+			connected = false;
+		},
+	};
 }

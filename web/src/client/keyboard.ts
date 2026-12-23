@@ -3,6 +3,9 @@
 import { Bin, cmd } from '../protocol';
 import type { App } from './app';
 import type { Clipboard } from './clipboard';
+import { notice } from './notice';
+import { pastedFiles, sendFiles } from './paste';
+import { prefs } from './prefs';
 
 const NAMED: Record<string, number> = {
 	Backspace: 0xff08,
@@ -77,6 +80,9 @@ async function toPng(file: File): Promise<ArrayBuffer> {
 	c.getContext('2d')!.drawImage(bmp, 0, 0);
 	return (await c.convertToBlob({ type: 'image/png' })).arrayBuffer();
 }
+
+export type Modifier = 'ctrl' | 'alt' | 'shift';
+export type Keyboard = ReturnType<typeof setupKeyboard>;
 
 export function setupKeyboard(
 	app: App,
@@ -185,6 +191,10 @@ export function setupKeyboard(
 			return;
 		}
 		e.preventDefault();
+		if (sticky.size && !/^(Shift|Control|Alt|Meta|OS)/.test(e.code)) {
+			chord(ks, []);
+			return;
+		}
 		if (tapOnly) {
 			tap(ks);
 			return;
@@ -227,30 +237,54 @@ export function setupKeyboard(
 		e.preventDefault();
 		const dt = e.clipboardData;
 		const text = dt?.getData('text/plain');
-		if (text) {
+		const html = dt?.getData('text/html');
+		const { files, folders } = pastedFiles(dt);
+		const image =
+			files.length === 1 && !folders && files[0].type.startsWith('image/')
+				? files[0]
+				: null;
+		// Copied files may come with their names as text (from Finder), and copied cells
+		// or paragraphs with a picture of them: files win over the former, text over the
+		// latter, which has HTML too.
+		if (text && (!(files.length || folders) || (image && html))) {
 			clipboard.noteLocal(text);
-			send(cmd.clipboard(text));
+			send(html ? cmd.richClipboard(text, html) : cmd.clipboard(text));
 			flushPaste();
 			return;
 		}
-		const file = dt
-			? [...dt.items]
-					.find((i) => i.kind === 'file' && i.type.startsWith('image/'))
-					?.getAsFile()
-			: null;
-		if (!file) {
-			flushPaste();
-			return;
-		}
-		// Hold the paste shortcut until the image is on the remote clipboard.
-		if (pendingPaste) {
-			clearTimeout(pendingPaste.timer);
-			pendingPaste.timer = setTimeout(flushPaste, 3000);
-		}
-		toPng(file)
-			.then((png) => app.sendBin(Bin.ClipImageUp, new Uint8Array(png)))
-			.catch((err) => console.warn('[voxl] image paste failed', err))
-			.finally(flushPaste);
+		/** Hold the paste shortcut until `ready` says the remote clipboard has it. */
+		const paste = (ready: Promise<boolean>) => {
+			const p = pendingPaste;
+			if (p) clearTimeout(p.timer);
+			pendingPaste = null;
+			void (async () => {
+				// Control is likely up by now, so the shortcut is sent whole. Without one
+				// (the browser's Paste menu) the contents just wait on the clipboard.
+				if ((await ready) && p)
+					chord(p.ks, p.ks === 0x56 ? ['ctrl', 'shift'] : ['ctrl']);
+			})();
+		};
+		if (image) {
+			paste(
+				toPng(image).then(
+					(png) => {
+						app.sendBin(Bin.ClipImageUp, new Uint8Array(png));
+						return true;
+					},
+					(err) => {
+						console.warn('[voxl] image paste failed', err);
+						return false;
+					}
+				)
+			);
+		} else if (files.length) {
+			if (folders) notice('文件夹不能直接粘贴,已跳过。请先压缩。');
+			paste(sendFiles(files));
+		} else if (folders) {
+			notice('文件夹不能直接粘贴,请先压缩。');
+			if (pendingPaste) clearTimeout(pendingPaste.timer);
+			pendingPaste = null;
+		} else flushPaste();
 	});
 
 	// Text that arrives without usable keydowns (IME, dead-key composition, mobile
@@ -259,24 +293,78 @@ export function setupKeyboard(
 		for (const ch of text)
 			tap(ch === '\n' ? XK_RETURN : charKeysym(ch.codePointAt(0)!));
 	}
+	const MODIFIERS: Record<Modifier, number> = {
+		ctrl: XK_CONTROL_L,
+		alt: 0xffe9,
+		shift: 0xffe1,
+	};
+	/** Modifiers a phone's user tapped, for the next key. */
+	const sticky = new Set<Modifier>();
+	const stickyChanged: ((held: Set<Modifier>) => void)[] = [];
+	const showSticky = () => stickyChanged.forEach((f) => f(sticky));
+	/** Press a key with modifiers, on top of those held on the keyboard. */
+	function chord(ks: number, mods: Modifier[]) {
+		const held = new Set(down.values());
+		const add = [...new Set([...mods, ...sticky])]
+			.map((m) => MODIFIERS[m])
+			.filter((m) => !held.has(m));
+		if (add.includes(MODIFIERS.shift) && ks >= 0x61 && ks <= 0x7a) ks -= 0x20;
+		for (const m of add) send(cmd.key(m, true));
+		tap(ks);
+		for (let i = add.length; i--;) send(cmd.key(add[i], false));
+		sticky.clear();
+		showSticky();
+	}
+	// Text from an input method. The server types it without touching the clipboard,
+	// which also works in terminals; some apps only take it pasted.
+	function commitText(text: string) {
+		if (sticky.size && text.length === 1)
+			chord(charKeysym(text.charCodeAt(0)), []);
+		else if (/^[\x20-\x7e]$/.test(text) || app.remoteMac) typeText(text);
+		else if (prefs.pasteIme) {
+			clipboard.noteLocal(text);
+			send(cmd.clipboard(text));
+			// Not for terminals, where this pastes the selected text instead.
+			chord(0xff63, ['shift']);
+		} else send(cmd.text(text));
+	}
 	kbd.addEventListener('compositionend', (e) => {
-		if (e.data) typeText(e.data);
+		if (e.data) commitText(e.data);
 		kbd.value = '';
 	});
 	kbd.addEventListener('input', (e) => {
 		const ie = e as InputEvent;
 		if (ie.isComposing) return;
 		// On-screen keyboards often deliver text and edits only as input events.
-		if (ie.inputType === 'insertText' && ie.data) typeText(ie.data);
-		else if (ie.inputType === 'deleteContentBackward') tap(XK_BACKSPACE);
-		else if (ie.inputType === 'deleteContentForward') tap(XK_DELETE);
+		if (ie.inputType === 'insertText' && ie.data) commitText(ie.data);
+		else if (ie.inputType === 'deleteContentBackward') chord(XK_BACKSPACE, []);
+		else if (ie.inputType === 'deleteContentForward') chord(XK_DELETE, []);
 		else if (
 			ie.inputType === 'insertLineBreak' ||
 			ie.inputType === 'insertParagraph'
 		)
-			tap(XK_RETURN);
+			chord(XK_RETURN, []);
 		kbd.value = '';
 	});
+
+	// IME candidate window follows the hidden textarea, so keep the textarea
+	// at the last click/tap point on the desktop instead of the corner.
+	function placeKbd(x: number, y: number) {
+		kbd.style.left = Math.max(0, Math.min(x, window.innerWidth - 220)) + 'px';
+		kbd.style.top = Math.max(0, Math.min(y, window.innerHeight - 40)) + 'px';
+		kbd.style.bottom = 'auto';
+		kbd.style.width = '200px';
+		kbd.style.height = '24px';
+	}
+	surface.addEventListener(
+		'pointerdown',
+		(e) => {
+			// Under a finger it would make phones scroll the page to it.
+			if (e.pointerType !== 'touch') placeKbd(e.clientX, e.clientY);
+		},
+		{ capture: true }
+	);
+
 	window.addEventListener('blur', releaseAll);
 	// A finger on the desktop must not raise the on-screen keyboard: only the toolbar's
 	// keyboard button does (it sets kbd.dataset.soft). Mice and pens still focus it.
@@ -294,5 +382,21 @@ export function setupKeyboard(
 	});
 	if (!app.inIframe) kbd.focus({ preventScroll: true });
 
-	return { releaseAll };
+	return {
+		releaseAll,
+		chord,
+		focus: () => kbd.focus({ preventScroll: true }),
+		toggleSticky(m: Modifier) {
+			if (!sticky.delete(m)) sticky.add(m);
+			showSticky();
+		},
+		releaseSticky() {
+			if (!sticky.size) return;
+			sticky.clear();
+			showSticky();
+		},
+		onSticky(f: (held: Set<Modifier>) => void) {
+			stickyChanged.push(f);
+		},
+	};
 }

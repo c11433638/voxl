@@ -34,6 +34,8 @@ pub enum InputEvent {
         keysym: u32,
         down: bool,
     },
+    /// Text from an input method, typed without touching the clipboard.
+    Text(String),
     /// Remote clipboard update, ordered with the key events around it.
     Clipboard(crate::desktop::ClipContent),
     ReleaseAll,
@@ -63,6 +65,31 @@ const SAFE_SCRATCH: &[u8] = &[
 ];
 
 const SHIFT_L: u32 = 0xffe1;
+
+/// Typing text: spare keys remapped at once, how long toolkits get to take in a new
+/// mapping (and the keys typed with the last one), and more per key.
+const TEXT_KEYS: usize = 8;
+const TEXT_SETTLE: Duration = Duration::from_millis(25);
+const TEXT_KEY: Duration = Duration::from_millis(2);
+
+/// The keysym that types a character.
+fn char_keysym(c: char) -> u32 {
+    match c {
+        '\n' => 0xff0d,
+        '\t' => 0xff09,
+        c if (c as u32) < 0x100 => c as u32,
+        c => 0x0100_0000 | c as u32,
+    }
+}
+
+/// The character a keysym types, if that is all it does.
+fn keysym_char(keysym: u32) -> Option<char> {
+    match keysym {
+        0x20..=0x7e | 0xa0..=0xff => char::from_u32(keysym),
+        0x0100_0100..=0x0110_ffff => char::from_u32(keysym - 0x0100_0000),
+        _ => None,
+    }
+}
 
 /// Scroll units per wheel notch (the X server's scroll increment, as for hi-res wheels).
 const NOTCH: f64 = 120.0;
@@ -337,6 +364,97 @@ impl Injector {
         (kc, ShiftFix::None)
     }
 
+    /// Types text by mapping its characters onto spare keycodes for a moment. Unlike a
+    /// paste this works in terminals and leaves the clipboard alone. TigerVNC can run out
+    /// of empty keycodes, having given them all to characters other viewers typed; those
+    /// are borrowed then, and put back like the rest.
+    fn type_text(&mut self, text: &str) {
+        let count = self.conn.setup().max_keycode - self.min_kc + 1;
+        // Read afresh: the X server changes the map on its own.
+        let Some(map) = self
+            .conn
+            .get_keyboard_mapping(self.min_kc, count)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
+            return;
+        };
+        let per = map.keysyms_per_keycode as usize;
+        let down = self.conn.query_keymap().ok().and_then(|c| c.reply().ok());
+        let (mut empty, mut borrowed) = (Vec::new(), Vec::new());
+        for (i, row) in map.keysyms.chunks_exact(per).enumerate().rev() {
+            let kc = self.min_kc + i as u8;
+            let held = down
+                .as_ref()
+                .is_some_and(|d| d.keys[kc as usize / 8] & (1 << (kc % 8)) != 0);
+            if held || self.scratch_map.values().any(|&(k, _)| k == kc) {
+                continue;
+            }
+            if row.iter().all(|&s| s == 0) {
+                empty.push((kc, row.to_vec()));
+            } else if kc >= 128 && row[0] >> 24 == 1 && row.iter().all(|&s| s == 0 || s == row[0]) {
+                borrowed.push((kc, row.to_vec()));
+            }
+        }
+        // Browsers take these keycodes for no physical key (see load_keymap).
+        empty.sort_by_key(|(kc, _)| !SAFE_SCRATCH.contains(kc));
+        let mut keys = if empty.is_empty() { borrowed } else { empty };
+        keys.truncate(TEXT_KEYS);
+        if keys.is_empty() {
+            log::warn!("no spare keycodes to type text with");
+            return;
+        }
+        // A held Shift or Control would turn the text into something else.
+        let held: Vec<u8> = (0xffe1..=0xffee)
+            .filter(|k| *k != 0xffe5 && *k != 0xffe6)
+            .filter_map(|k| self.pressed.get(&k).copied())
+            .collect();
+        for &kc in &held {
+            self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
+        }
+        let text: Vec<char> = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .chars()
+            .collect();
+        let mut rest = &text[..];
+        while !rest.is_empty() {
+            // As many characters as there are spare keys share one pair of waits.
+            let mut batch: Vec<char> = Vec::new();
+            let mut n = 0;
+            for &c in rest {
+                if !batch.contains(&c) {
+                    if batch.len() == keys.len() {
+                        break;
+                    }
+                    batch.push(c);
+                }
+                n += 1;
+            }
+            for (&c, (kc, _)) in batch.iter().zip(&keys) {
+                let row = vec![char_keysym(c); per];
+                let _ = self.conn.change_keyboard_mapping(1, *kc, per as u8, &row);
+            }
+            let _ = self.conn.sync();
+            std::thread::sleep(TEXT_SETTLE);
+            for c in &rest[..n] {
+                let kc = keys[batch.iter().position(|b| b == c).unwrap()].0;
+                self.fake(xproto::KEY_PRESS_EVENT, kc, 0, 0);
+                self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
+            }
+            let _ = self.conn.sync();
+            std::thread::sleep(TEXT_SETTLE + TEXT_KEY * n as u32);
+            rest = &rest[n..];
+        }
+        for (kc, row) in &keys {
+            let _ = self.conn.change_keyboard_mapping(1, *kc, per as u8, row);
+        }
+        for &kc in &held {
+            self.fake(xproto::KEY_PRESS_EVENT, kc, 0, 0);
+        }
+        let _ = self.conn.sync();
+    }
+
     fn restore_keymap(&mut self) {
         for (_, (kc, _)) in std::mem::take(&mut self.scratch_map) {
             let _ = self
@@ -426,6 +544,10 @@ impl Injector {
                     }
                     let (kc, fix) = self.resolve(keysym);
                     if kc == 0 {
+                        // Not on the layout, and no keycode to spare for good.
+                        if let Some(c) = keysym_char(keysym) {
+                            self.type_text(&c.to_string());
+                        }
                         return;
                     }
                     if keysym == SHIFT_L || keysym == SHIFT_R {
@@ -460,6 +582,7 @@ impl Injector {
                     self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
                 }
             }
+            InputEvent::Text(text) => self.type_text(&text),
             InputEvent::Clipboard(text) => {
                 if let Some(c) = &self.clipboard {
                     c.set_blocking(text);

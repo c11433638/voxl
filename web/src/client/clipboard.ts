@@ -4,7 +4,7 @@ import type { App } from './app';
 
 export function createClipboard(app: App) {
 	let last: string | null = null;
-	let pending: string | Blob | null = null;
+	let pending: string | Blob | Record<string, Blob> | null = null;
 
 	function flush() {
 		if (
@@ -15,12 +15,12 @@ export function createClipboard(app: App) {
 			return;
 		void write(pending);
 	}
-	async function write(c: string | Blob) {
+	async function write(c: string | Blob | Record<string, Blob>) {
 		try {
 			if (typeof c === 'string') await navigator.clipboard.writeText(c);
 			else if (typeof ClipboardItem !== 'undefined')
 				await navigator.clipboard.write([
-					new ClipboardItem({ 'image/png': c }),
+					new ClipboardItem(c instanceof Blob ? { 'image/png': c } : c),
 				]);
 			else return;
 			if (pending === c) pending = null;
@@ -40,7 +40,22 @@ export function createClipboard(app: App) {
 		},
 		/** Clipboard image message: type byte, then PNG. */
 		onRemoteImage(buf: ArrayBuffer) {
+			last = null;
 			pending = new Blob([new Uint8Array(buf, 1)], { type: 'image/png' });
+			flush();
+		},
+		/** Rich text, with its plain version for places that take no HTML. */
+		onRemoteHtml(html: string, plain: string | null) {
+			const text =
+				plain ??
+				new DOMParser().parseFromString(html, 'text/html').body.textContent ??
+				'';
+			if (text && text === last) return;
+			last = text;
+			pending = {
+				'text/html': new Blob([html], { type: 'text/html' }),
+				'text/plain': new Blob([text], { type: 'text/plain' }),
+			};
 			flush();
 		},
 		/** Text the user pasted locally, so it isn't echoed back when the desktop reports it. */

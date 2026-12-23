@@ -44,10 +44,29 @@ export interface Hello {
 	files?: FilesConfig;
 	/** The server only shows the desktop: the viewer cannot send input. */
 	readOnly?: boolean;
-	/** Dynamic resolution: desktop pixels per CSS pixel of the viewer's window. */
-	resize?: { scale: number };
+	/** Dynamic resolution: desktop pixels per CSS pixel of the viewer's window; `phone`:
+	 * only phones resize the desktop. */
+	resize?: { scale: number; phone?: boolean };
+	tuning?: Tuning;
 	/** macOS: one shared display, selected by its CoreGraphics ID. */
 	displays?: { selected: number; available: { id: number; name: string }[] };
+}
+
+/** Picture and sound settings, shared by all viewers (see tuning.rs). */
+export interface TuningValues {
+	fps: number;
+	crf: number;
+	stillCrf: number;
+	maxKbps: number;
+	minKbps: number;
+	threads: number;
+	audioKbps: number;
+}
+export interface Tuning {
+	now: TuningValues;
+	/** What the server was started with. */
+	defaults: TuningValues;
+	maxThreads: number;
 }
 
 /** JSON text messages from the server. */
@@ -55,6 +74,8 @@ export type ServerMessage =
 	| Hello
 	| { t: 'ping'; s: number }
 	| { t: 'clip'; d: string }
+	| { t: 'clipFiles'; d: { path: string; dir: boolean }[] }
+	| { t: 'clipHtml'; d: string; text: string | null }
 	| { t: 'mic'; on: boolean }
 	| { t: 'close' };
 
@@ -68,6 +89,17 @@ export const cmd = {
 	key: (keysym: number, down: boolean) => `k,${keysym},${down ? 1 : 0}`,
 	releaseAll: 'r',
 	clipboard: (text: string) => `c,${text}`,
+	richClipboard: (text: string, html: string) =>
+		`ch,${JSON.stringify({ t: text, h: html })}`,
+	/** Text to type as it is, from an input method. */
+	text: (text: string) => `t,${text}`,
+	/** The low-data picture (gray, coarser) on or off. */
+	eco: (on: boolean) => `eco,${on ? 1 : 0}`,
+	/** A desktop browser took over: undo the size a phone gave the desktop. */
+	phoneDone: 'pd',
+	/** Change shared settings; null for the server's defaults. */
+	tune: (change: Partial<TuningValues> | null) =>
+		`set,${JSON.stringify(change)}`,
 	video: (on: boolean) => `v,${on ? 1 : 0}`,
 	audio: (on: boolean) => `au,${on ? 1 : 0}`,
 	mic: (on: boolean) => `mi,${on ? 1 : 0}`,
@@ -138,6 +170,8 @@ export type ToWorker =
 	| { t: 'send'; d: string }
 	| { t: 'sendBin'; d: ArrayBuffer }
 	| { t: 'video'; on: boolean }
+	/** Connect, or close the socket and stay disconnected. */
+	| { t: 'connect'; on: boolean }
 	| { t: 'audioPort'; port: MessagePort };
 
 /** Worker -> desktop audio worklet: one decoded chunk, planar. */

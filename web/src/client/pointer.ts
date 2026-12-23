@@ -2,6 +2,7 @@
 import { cmd } from '../protocol';
 import type { App } from './app';
 import { el } from './app';
+import { prefs } from './prefs';
 import { createTouch } from './touch';
 import type { Zoom } from './zoom';
 
@@ -153,7 +154,8 @@ export function setupPointer(app: App, zoom: Zoom, onInteract: () => void) {
 			move(e);
 			const k =
 				(e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1) * deskPerPx();
-			queueScroll(e.deltaX * k, e.deltaY * k);
+			const f = prefs.speed * (prefs.reverse ? -1 : 1);
+			queueScroll(e.deltaX * k * f, e.deltaY * k * f);
 		},
 		{ passive: false }
 	);

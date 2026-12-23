@@ -51,6 +51,7 @@ tokio = { version = "1", features = [
 	"signal",
 	"fs",
 	"io-util",
+	"process",
 ] }
 axum = { version = "0.8", features = ["ws"] }
 libc = "0.2"
@@ -66,6 +67,8 @@ futures-util = { version = "0.3", default-features = false, features = [
 png = "0.18"
 base64 = "0.22"
 getrandom = "0.3"
+# Signs login sessions; already built for HTTPS.
+ring = "0.17"
 zip = { version = "7", default-features = false, features = [
 	"deflate-flate2-zlib-rs",
 ] }

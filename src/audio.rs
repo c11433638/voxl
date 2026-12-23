@@ -68,6 +68,7 @@ pub fn spawn(device: String, bitrate: i32, hub: Arc<Hub>) {
                 log::error!("opus init failed: {err}");
                 return;
             }
+            let mut applied = bitrate;
             opus_encoder_ctl(enc, 4002, bitrate as c_int);
             let name = c"voxl";
             let dev = CString::new(device).unwrap();
@@ -123,8 +124,18 @@ pub fn spawn(device: String, bitrate: i32, hub: Arc<Hub>) {
                         break;
                     }
                     checked += 1;
-                    if checked % 50 == 0 && !want() {
-                        break;
+                    if checked % 50 == 0 {
+                        if !want() {
+                            break;
+                        }
+                        let want = hub
+                            .tuning
+                            .get()
+                            .map_or(bitrate, |t| t.values().audio_kbps as i32 * 1000);
+                        if want != applied {
+                            applied = want;
+                            opus_encoder_ctl(enc, 4002, applied as c_int);
+                        }
                     }
                     if pcm.iter().all(|&s| s == 0) {
                         continue;

@@ -25,6 +25,7 @@ let audioPort: MessagePort | null = null;
 let audioTs = 0;
 let wantVideo = true;
 let wantAudio = false;
+let wantSocket = true;
 
 // The screen arrives as independent H.264 stripes, one decoder each. A frame is a
 // set of stripe updates sharing an id; frames are presented whole and in order.
@@ -81,6 +82,7 @@ function post(m: FromWorker, transfer: Transferable[] = []) {
 }
 
 function connect() {
+	if (!wantSocket || (ws && ws.readyState < WebSocket.CLOSING)) return;
 	const sock = new WebSocket(url);
 	ws = sock;
 	sock.binaryType = 'arraybuffer';
@@ -391,6 +393,11 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 				if (m.on) resetDecoder();
 				send(cmd.video(m.on));
 			}
+			break;
+		case 'connect':
+			wantSocket = m.on;
+			if (m.on) connect();
+			else ws?.close();
 			break;
 		case 'audioPort':
 			audioPort = m.port;

@@ -26,6 +26,9 @@ pub struct AppState {
     pub mic: Option<std::sync::mpsc::Sender<crate::mic::MicMsg>>,
     /// Resizing was enabled; hub.resize_max tracks the current display's capability.
     pub resize: bool,
+    /// Only phones resize the desktop (--enable-resize=phone).
+    #[cfg(target_os = "linux")]
+    pub phone: Option<Arc<crate::phone::Phone>>,
     /// Viewers only watch: input, clipboard writes and the microphone are refused (--read-only).
     pub read_only: bool,
     pub recorder: Arc<crate::record::Recorder>,
@@ -138,7 +141,10 @@ pub fn router(state: AppState) -> Router {
     let file_routes = Router::new()
         .route("/files/list", get(files::list))
         .route("/files/download", get(files::download))
-        .route("/files/upload", axum::routing::put(files::upload))
+        .route(
+            "/files/upload",
+            axum::routing::put(files::upload).delete(files::cancel_upload),
+        )
         .with_state(state.files.clone());
     use crate::record;
     let record_routes = Router::new()
@@ -157,7 +163,12 @@ pub fn router(state: AppState) -> Router {
             "/files/drop/start",
             axum::routing::post(crate::file_drop::start),
         )
-        .route("/files/drop", axum::routing::post(crate::file_drop::finish));
+        .route("/files/drop", axum::routing::post(crate::file_drop::finish))
+        .route(
+            "/files/trash",
+            axum::routing::post(files::trash).with_state(state.files.clone()),
+        )
+        .route("/files/clipboard", axum::routing::post(clip_files));
     app.route("/", get(index))
         .route("/index.html", get(index))
         .route("/client.js", bundled!("client.js"))
@@ -169,6 +180,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/stats", get(stats))
         .route("/ws", get(ws_handler))
+        .route("/files/clip-download", get(clip_download))
         .with_state(state)
         .merge(file_routes)
         .merge(record_routes)
@@ -402,6 +414,40 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
         "c" => input(InputEvent::Clipboard(crate::desktop::ClipContent::Text(
             rest.to_string(),
         ))),
+        "ch" => {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) {
+                let text = v["t"].as_str().unwrap_or_default().to_string();
+                let html = v["h"].as_str().unwrap_or_default().to_string();
+                if !html.is_empty() {
+                    input(InputEvent::Clipboard(
+                        crate::desktop::ClipContent::RichText { text, html },
+                    ));
+                }
+            }
+        }
+        // t,text: typed as it is, from an input method.
+        #[cfg(target_os = "linux")]
+        "t" => input(InputEvent::Text(rest.to_string())),
+        // eco,1: this viewer wants the low-data picture.
+        "eco" => {
+            c.eco.store(rest == "1", Ordering::Relaxed);
+            s.hub.wake();
+        }
+        // A desktop browser connected: take back what a phone changed.
+        #[cfg(target_os = "linux")]
+        // set,<json>: change picture or sound settings for everyone (see tuning.rs).
+        "set" => {
+            if s.hub.tuning.get().is_some_and(|t| t.change(rest)) {
+                // The video thread restarts the stream, which tells every viewer.
+                s.hub.retune.store(true, Ordering::Relaxed);
+                s.hub.wake();
+            }
+        }
+        "pd" => {
+            if let Some(p) = &s.phone {
+                p.leave(&s.hub);
+            }
+        }
         "v" => {
             let on = rest == "1";
             c.video.store(on, Ordering::Relaxed);
@@ -437,6 +483,10 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 *s.hub.resize_max.lock(),
             ) {
                 let want = crate::screen::fit(w, h, max);
+                #[cfg(target_os = "linux")]
+                if let Some(p) = &s.phone {
+                    return p.enter(&s.hub, want);
+                }
                 let current = (
                     s.hub.width.load(Ordering::Relaxed),
                     s.hub.height.load(Ordering::Relaxed),
@@ -466,6 +516,48 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
     }
 }
 
+/// Downloads a file (or a folder, zipped) copied on the desktop. Only what is on its
+/// clipboard now is sent, not any path.
+async fn clip_download(
+    State(s): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    use axum::http::StatusCode;
+    if !s.files.download {
+        return (StatusCode::FORBIDDEN, "downloads are disabled").into_response();
+    }
+    let path = q.get("path").map(std::path::PathBuf::from);
+    match path.filter(|p| s.hub.clip_files.lock().contains(p)) {
+        Some(p) => crate::files::send(p).await,
+        None => (StatusCode::NOT_FOUND, "no longer on the clipboard").into_response(),
+    }
+}
+
+/// Puts uploaded files on the desktop's clipboard, so a paste there copies them.
+#[cfg(target_os = "linux")]
+async fn clip_files(
+    State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::Json(paths): axum::Json<Vec<String>>,
+) -> Response {
+    use axum::http::StatusCode;
+    if !s.files.upload || !headers.contains_key(crate::files::UPLOAD_HEADER) {
+        return (StatusCode::FORBIDDEN, "uploads are disabled").into_response();
+    }
+    let Some(paths) = s.files.uploaded(&paths).filter(|p| !p.is_empty()) else {
+        return (StatusCode::NOT_FOUND, "the files are gone").into_response();
+    };
+    // Through the input queue, so a paste shortcut sent after this finds them there.
+    if let Some(tx) = s.hub.input.lock().as_ref() {
+        let _ = tx.send(InputEvent::Clipboard(crate::desktop::ClipContent::Files(
+            paths,
+        )));
+    }
+    let files = s.files.clone();
+    tokio::task::spawn_blocking(move || files.sweep());
+    StatusCode::NO_CONTENT.into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,6 +581,11 @@ mod tests {
         "kf",
         "po,1",
         "ds,4294967295",
+        "ch,{\"t\":\"x\",\"h\":\"<b>x</b>\"}",
+        "t,text",
+        "eco,1",
+        "pd",
+        "set,{\"fps\":20}",
     ];
 
     /// Sends every command to a server that has input, a microphone and resizing wired
@@ -515,9 +612,12 @@ mod tests {
                 download: false,
                 default_dir: String::new(),
                 max_upload_bytes: 0,
+                chunked: Default::default(),
             }),
             mic: Some(mic_tx),
             resize: true,
+            #[cfg(target_os = "linux")]
+            phone: None,
             read_only,
             recorder: crate::record::Recorder::new(hub.clone(), Duration::from_secs(1)),
             index: Bytes::new(),
