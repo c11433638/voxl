@@ -4,6 +4,8 @@ import { cmd } from '../protocol';
 import type { FromWorker, ToWorker } from '../protocol';
 import type { App } from './app';
 import { el } from './app';
+import { setupAutoKeyboard } from './autokeyboard';
+import { setupBack } from './back';
 import { createAudio } from './audio';
 import { createClipboard } from './clipboard';
 import { createCursor } from './cursor';
@@ -106,15 +108,20 @@ function main() {
 		audio.start();
 		clipboard.flush();
 	};
-	const pointer = setupPointer(app, zoom, onInteract);
+	const pointer = setupPointer(app, zoom, onInteract, {
+		back: () => back(),
+		tapped: (x, y) => autoKeyboard.tapped(x, y),
+	});
 	const keyboard = setupKeyboard(app, clipboard, onInteract);
 	const session = createSession(app);
 	const resize = createResize(app);
 	const settings = setupSettings(app, keyboard, session, resize);
-	setupSoftKeys(app, keyboard, pointer.depth);
+	const hideKeyboard = setupSoftKeys(app, keyboard, pointer.depth);
 	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
 	const files = createFiles(app);
 	const mic = createMic(app);
+	const autoKeyboard = setupAutoKeyboard(app);
+	const back = setupBack(app, [settings.close, hideKeyboard, files.close]);
 
 	const offscreen = canvas.transferControlToOffscreen();
 	post(
@@ -192,6 +199,9 @@ function main() {
 				break;
 			case 'clipImage':
 				clipboard.onRemoteImage(m.buf);
+				break;
+			case 'field':
+				autoKeyboard.answer(m.n, m.on);
 				break;
 			case 'mic':
 				if (!m.on) mic.stop();

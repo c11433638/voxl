@@ -194,10 +194,13 @@ export function createFiles(app: App) {
 			if (!document.hidden) load(cwd, true);
 		}, 3000);
 	}
+	/** Says whether it was open. */
 	function close() {
+		const was = panel.classList.contains('open');
 		panel.classList.remove('open');
 		clearInterval(poll);
 		poll = undefined;
+		return was;
 	}
 
 	async function load(path: string, quiet = false) {
@@ -646,5 +649,5 @@ export function createFiles(app: App) {
 		);
 	});
 
-	return { setup };
+	return { setup, close };
 }

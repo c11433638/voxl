@@ -28,7 +28,7 @@ const KEYS: Key[] = [
 /** Room (CSS px) to leave below the place being typed into. */
 const MARGIN = 48;
 
-/** `depth`: how far down the desktop (0 to 1) the pointer is, null before it moved. */
+/** `depth`: how far down the desktop (0 to 1) the last click was, null before one. */
 export function setupSoftKeys(
 	app: App,
 	keyboard: Keyboard,
@@ -60,7 +60,11 @@ export function setupSoftKeys(
 			b.setAttribute('aria-pressed', String(held.has(mod!)));
 		});
 	}
-	button('收起键盘', () => kbd.blur());
+	const putAway = () => {
+		delete kbd.dataset.soft;
+		kbd.blur();
+	};
+	button('收起键盘', putAway);
 	document.body.append(bar);
 
 	// In fullscreen Android lays its keyboard over the page and the viewport keeps its
@@ -123,4 +127,10 @@ export function setupSoftKeys(
 	window.visualViewport?.addEventListener('resize', sync);
 	window.visualViewport?.addEventListener('scroll', sync);
 	virtualKeyboard?.addEventListener('geometrychange', sync);
+	/** Puts the phone's keyboard away; says whether it was up. */
+	return () => {
+		const was = !bar.hidden;
+		if (was) putAway();
+		return was;
+	};
 }

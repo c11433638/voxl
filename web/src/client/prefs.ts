@@ -7,6 +7,8 @@ export interface Prefs {
 	pasteIme: boolean;
 	/** The low-data picture: gray and coarser. */
 	eco: boolean;
+	/** Phones: bring up the keyboard when a tap goes into a text field. */
+	autoKeyboard: boolean;
 	/** Keep the desktop at the size of this browser's window. */
 	follow: boolean;
 }
@@ -25,6 +27,7 @@ function load(): Prefs {
 		reverse: !!saved?.reverse,
 		pasteIme: !!saved?.pasteIme,
 		eco: !!saved?.eco,
+		autoKeyboard: saved?.autoKeyboard !== false,
 		follow: !!saved?.follow,
 	};
 }

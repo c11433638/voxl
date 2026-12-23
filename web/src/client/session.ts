@@ -1,6 +1,7 @@
 // The connection's life beyond the socket: disconnecting on request or after a while in
 // the background, and signing this browser out.
 import type { App } from './app';
+import { installed } from './app';
 
 const BACKGROUND_MS = 5 * 60 * 1000;
 
@@ -60,6 +61,10 @@ export function createSession(app: App) {
 		},
 		true
 	);
+
+	// Installed on the home screen, this device stays signed in: each start renews it.
+	if (installed && !app.inIframe)
+		void fetch('trust', { method: 'POST' }).catch(() => {});
 
 	return {
 		disconnect,

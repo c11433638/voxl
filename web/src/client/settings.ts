@@ -2,6 +2,8 @@
 // the connection.
 import { cmd, type Tuning, type TuningValues } from '../protocol';
 import type { App } from './app';
+import { installed } from './app';
+import { EDGE } from './touch';
 import type { Keyboard } from './keyboard';
 import { notice } from './notice';
 import { prefs, savePrefs, SPEEDS } from './prefs';
@@ -194,9 +196,13 @@ export function setupSettings(
 	const shortcut = (text: string, keysym: number, shift = false) =>
 		action(text, () => {
 			keyboard.chord(keysym, shift ? ['ctrl', 'shift'] : ['ctrl']);
-			keyboard.focus();
+			// Without bringing up the phone's keyboard, unless it is up already.
+			if (app.kbd.dataset.soft) keyboard.focus();
 		});
 	if (touch) {
+		check('点输入框自动弹键盘', prefs.autoKeyboard, (autoKeyboard) =>
+			savePrefs({ autoKeyboard })
+		);
 		shortcut('Ctrl+C', 0x63);
 		shortcut('Ctrl+V', 0x76);
 		shortcut('Ctrl+Shift+C', 0x43, true);
@@ -215,11 +221,19 @@ export function setupSettings(
 		'pointerdown',
 		(e) => {
 			const t = e.target as Node;
+			// The start of a swipe back, which closes the panel itself (back.ts).
+			if (installed && e.pointerType === 'touch' && e.clientX < EDGE) return;
 			if (!panel.contains(t) && !btn.contains(t)) panel.hidden = true;
 		},
 		true
 	);
 	app.tools.append(btn);
 	document.body.append(panel);
-	return { setSize, setTuning };
+	/** Says whether it was open. */
+	const close = () => {
+		const was = !panel.hidden;
+		panel.hidden = true;
+		return was;
+	};
+	return { setSize, setTuning, close };
 }

@@ -24,6 +24,11 @@ export interface App {
 	view: { scale: number };
 }
 
+/** The page was opened from the home screen, as an app. */
+export const installed =
+	!!(navigator as Navigator & { standalone?: boolean }).standalone ||
+	matchMedia('(display-mode: standalone)').matches;
+
 export function el<T extends HTMLElement = HTMLElement>(id: string): T {
 	const e = document.getElementById(id);
 	if (!e) throw new Error(`voxl: #${id} is missing from index.html`);

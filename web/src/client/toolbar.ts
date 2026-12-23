@@ -4,6 +4,7 @@
 import { cmd } from '../protocol';
 import type { Hello } from '../protocol';
 import type { App } from './app';
+import { keyboardIsUp, raiseKeyboard } from './autokeyboard';
 import { el } from './app';
 
 /** localStorage key that remembers trackpad mode on this device. */
@@ -139,12 +140,11 @@ export function setupToolbar(
 		b.addEventListener('pointerdown', (e) => e.stopPropagation());
 
 	kbBtn.addEventListener('click', () => {
-		if (document.activeElement === kbd && kbd.dataset.soft) {
+		if (keyboardIsUp(kbd)) {
 			kbd.blur();
 			delete kbd.dataset.soft;
 		} else {
-			kbd.dataset.soft = '1';
-			kbd.focus({ preventScroll: true });
+			raiseKeyboard(kbd);
 		}
 	});
 

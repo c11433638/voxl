@@ -2,6 +2,7 @@
 // keycodes, so the browser's layout decides what each key types.
 import { Bin, cmd } from '../protocol';
 import type { App } from './app';
+import { setupCaret } from './caret';
 import type { Clipboard } from './clipboard';
 import { notice } from './notice';
 import { pastedFiles, sendFiles } from './paste';
@@ -164,9 +165,20 @@ export function setupKeyboard(
 		else press(p.code, p.ks);
 	}
 
+	const soft = matchMedia('(pointer: coarse)').matches;
+	/** Whether the text of this key arrives as input too, so the key itself must not type
+	 * it. iPhones announce a single character picked from their Chinese keyboard, or its
+	 * punctuation, as a key as well and insert it whether or not that is prevented; keys
+	 * an input method handled (229) are the same on any system. */
+	function comesAsInput(e: KeyboardEvent) {
+		if (e.ctrlKey || e.metaKey || e.altKey) return false;
+		if (e.keyCode === 229) return e.key === 'Enter' || [...e.key].length === 1;
+		return soft && [...e.key].length === 1 && e.key > '~';
+	}
 	function onKeyDown(e: KeyboardEvent) {
 		if (e.isComposing) return;
 		onInteract();
+		if (comesAsInput(e)) return;
 		const ks = keysymOf(e);
 		if (!ks) return;
 		const accel = isMac ? e.metaKey : e.ctrlKey;
@@ -204,7 +216,10 @@ export function setupKeyboard(
 			send(cmd.key(held, true));
 			return;
 		}
-		press(e.code, ks);
+		// Without a code its release can't be told from another key's, and a key the desktop
+		// believes held repeats.
+		if (!e.code || e.code === 'Unidentified') tap(ks);
+		else press(e.code, ks);
 	}
 	function onKeyUp(e: KeyboardEvent) {
 		e.preventDefault();
@@ -328,9 +343,14 @@ export function setupKeyboard(
 			chord(0xff63, ['shift']);
 		} else send(cmd.text(text));
 	}
+	const rest = soft
+		? setupCaret(kbd, (ks) => chord(ks, []))
+		: () => {
+				kbd.value = '';
+			};
 	kbd.addEventListener('compositionend', (e) => {
 		if (e.data) commitText(e.data);
-		kbd.value = '';
+		rest();
 	});
 	kbd.addEventListener('input', (e) => {
 		const ie = e as InputEvent;
@@ -344,7 +364,7 @@ export function setupKeyboard(
 			ie.inputType === 'insertParagraph'
 		)
 			chord(XK_RETURN, []);
-		kbd.value = '';
+		rest();
 	});
 
 	// IME candidate window follows the hidden textarea, so keep the textarea
@@ -360,7 +380,7 @@ export function setupKeyboard(
 		'pointerdown',
 		(e) => {
 			// Under a finger it would make phones scroll the page to it.
-			if (e.pointerType !== 'touch') placeKbd(e.clientX, e.clientY);
+			if (e.pointerType !== 'touch' && !soft) placeKbd(e.clientX, e.clientY);
 		},
 		{ capture: true }
 	);
@@ -369,15 +389,32 @@ export function setupKeyboard(
 	// A finger on the desktop must not raise the on-screen keyboard: only the toolbar's
 	// keyboard button does (it sets kbd.dataset.soft). Mice and pens still focus it.
 	let lastTouch = false;
+	let touchedAt = -Infinity;
 	surface.addEventListener(
 		'pointerdown',
 		(e) => {
 			lastTouch = e.pointerType === 'touch';
+			touchedAt = e.timeStamp;
 		},
 		{ capture: true }
 	);
+	// Once the phone's keyboard is put away, by its own button or the page's, touching the
+	// desktop leaves it so. A touch on the desktop only borrows the focus: see below.
+	const BORROWED_MS = 700;
+	kbd.addEventListener('blur', (e) => {
+		const borrowed =
+			e.relatedTarget === surface || e.timeStamp - touchedAt < BORROWED_MS;
+		if (!borrowed && !document.hidden) delete kbd.dataset.soft;
+	});
+	// The system may or may not bring the keyboard back along with the app.
+	document.addEventListener('visibilitychange', () => {
+		if (!document.hidden)
+			setTimeout(() => {
+				if (document.activeElement !== kbd) delete kbd.dataset.soft;
+			}, BORROWED_MS);
+	});
 	surface.addEventListener('focus', () => {
-		if (lastTouch && !kbd.dataset.soft) return;
+		if (lastTouch && !kbd.dataset.soft && kbd.inputMode !== 'none') return;
 		kbd.focus({ preventScroll: true });
 	});
 	if (!app.inIframe) kbd.focus({ preventScroll: true });

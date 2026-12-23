@@ -77,6 +77,8 @@ export type ServerMessage =
 	| { t: 'clipFiles'; d: { path: string; dir: boolean }[] }
 	| { t: 'clipHtml'; d: string; text: string | null }
 	| { t: 'mic'; on: boolean }
+	/** Whether tap `n` went into a text field. */
+	| { t: 'field'; n: number; on: boolean }
 	| { t: 'close' };
 
 /** Text commands to the server. */
@@ -87,6 +89,8 @@ export const cmd = {
 	/** Scroll in desktop pixels; the server turns it into smooth scrolling or wheel clicks. */
 	scroll: (dx: number, dy: number) => `sp,${dx.toFixed(1)},${dy.toFixed(1)}`,
 	key: (keysym: number, down: boolean) => `k,${keysym},${down ? 1 : 0}`,
+	/** Ask whether the click just sent went into a text field. */
+	field: (n: number) => `fi,${n}`,
 	releaseAll: 'r',
 	clipboard: (text: string) => `c,${text}`,
 	richClipboard: (text: string, html: string) =>

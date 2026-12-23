@@ -19,7 +19,12 @@ const inside = (at: number, size: number) =>
 const percent = (v: number | undefined, size: number) =>
 	v !== undefined && size ? `${(v * 100) / size}%` : '50%';
 
-export function setupPointer(app: App, zoom: Zoom, onInteract: () => void) {
+export function setupPointer(
+	app: App,
+	zoom: Zoom,
+	onInteract: () => void,
+	done: { back(): void; tapped(x: number, y: number): void }
+) {
 	const { surface, send } = app;
 	/** Trackpad mode's cursor: touch screens show no pointer, so the page draws one. */
 	const pointer = el('pointer');
@@ -28,6 +33,11 @@ export function setupPointer(app: App, zoom: Zoom, onInteract: () => void) {
 	/** The pointer's desktop position (fractional in trackpad mode); null until it moves. */
 	let pos: { x: number; y: number } | null = null;
 	let trackpad = false;
+	/** How far down the desktop (0 to 1) the last click was, or trackpad mode's cursor is. */
+	let depth: number | null = null;
+	const aim = () => {
+		if (pos && app.desk.h) depth = pos.y / app.desk.h;
+	};
 
 	function toDesk(p: { clientX: number; clientY: number }): [number, number] {
 		const r = surface.getBoundingClientRect();
@@ -69,6 +79,7 @@ export function setupPointer(app: App, zoom: Zoom, onInteract: () => void) {
 		if (!app.desk.w) return;
 		const from = pos ?? { x: app.desk.w / 2, y: app.desk.h / 2 };
 		const at = moveDesk(from.x + dx, from.y + dy, force);
+		aim();
 		const r = surface.getBoundingClientRect();
 		const cx = r.left + (at.x * r.width) / app.desk.w,
 			cy = r.top + (at.y * r.height) / app.desk.h;
@@ -99,9 +110,14 @@ export function setupPointer(app: App, zoom: Zoom, onInteract: () => void) {
 	const deskPerPx = () => app.desk.w / surface.getBoundingClientRect().width;
 
 	const touch = createTouch(app, {
-		moveTo: (x, y) => move({ clientX: x, clientY: y }, true),
+		moveTo: (x, y) => {
+			move({ clientX: x, clientY: y }, true);
+			aim();
+		},
+		scrollAt: (x, y) => move({ clientX: x, clientY: y }, true),
 		moveBy,
 		point: () => moveBy(0, 0, true),
+		...done,
 		queueScroll,
 		deskPerPx,
 		zoom,
@@ -120,6 +136,7 @@ export function setupPointer(app: App, zoom: Zoom, onInteract: () => void) {
 		}
 		app.kbd.focus({ preventScroll: true });
 		move(e);
+		aim();
 		try {
 			surface.setPointerCapture(e.pointerId);
 		} catch {}
@@ -161,8 +178,8 @@ export function setupPointer(app: App, zoom: Zoom, onInteract: () => void) {
 	);
 
 	return {
-		/** How far down the desktop (0 to 1) the pointer is; null until it moves. */
-		depth: () => (pos && app.desk.h ? pos.y / app.desk.h : null),
+		/** How far down the desktop (0 to 1) the last click was; null before one. */
+		depth: () => depth,
 		/** Touch moves a cursor like a laptop's trackpad (touch.ts) instead of pointing. */
 		setTrackpad(on: boolean) {
 			trackpad = on;

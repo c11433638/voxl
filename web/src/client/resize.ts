@@ -29,8 +29,10 @@ export function createResize(app: App) {
 	function send() {
 		if (!scale || !window.innerWidth || !window.innerHeight) return;
 		if (phoneOnly && !isPhone && !prefs.follow) return;
-		if (!app.kbd.dataset.soft || full.w !== window.innerWidth)
+		if (full.w !== window.innerWidth || (!isPhone && !app.kbd.dataset.soft))
 			full = { w: window.innerWidth, h: window.innerHeight };
+		// Phones may report less height while the keyboard is up, and iPhones even after.
+		else full.h = Math.max(full.h, window.innerHeight);
 		let s = override > 0 ? override : scale;
 		if (phoneOnly && isPhone)
 			s = Math.max(s, MIN_DESK_SIDE / Math.min(full.w, full.h));

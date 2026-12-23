@@ -1,6 +1,7 @@
 //! The login: every request needs voxl's password, except the scripts and assets the page
 //! loads before it can present one and the health check. A browser signs in on a page
-//! (web/login.html) that gives it a session cookie and can stay signed in for a week, or
+//! (web/login.html) that gives it a session cookie and can stay signed in for a week (as an
+//! app on the home screen, a trusted device, for good: see `trust`), or
 //! opens a link with the password in `?token=`, which the page passes on to its socket and its
 //! file requests. Programs send `Authorization: Bearer <password>` or Basic credentials
 //! (`curl -u :<password>`), with any user name unless --basic-auth-user names one. An
@@ -36,6 +37,11 @@ const PUBLIC: &[&str] = &[
 
 /// How long a browser stays signed in, as in the noVNC setup.
 const SESSION_SECONDS: u64 = 7 * 24 * 3600;
+/// A trusted device's session, renewed whenever it opens the page: the longest browsers
+/// keep a cookie.
+const DEVICE_SECONDS: u64 = 400 * 24 * 3600;
+/// Starts the id of a session that ends with the browser, at its user's wish.
+const BRIEF: &str = "brief-";
 const SESSION_COOKIE: &str = "voxl_session";
 
 pub struct Login {
@@ -108,7 +114,12 @@ impl Login {
 
     /// A session value good until `expires` (seconds since the epoch).
     fn session(&self, expires: u64) -> String {
-        let signed = format!("{expires}.{}", random_password());
+        self.session_of("", expires)
+    }
+
+    /// The same, its id starting with `kind`.
+    fn session_of(&self, kind: &str, expires: u64) -> String {
+        let signed = format!("{expires}.{kind}{}", random_password());
         let tag = hmac::sign(&self.session_key(), signed.as_bytes());
         let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(tag);
         format!("{signed}.{tag}")
@@ -168,14 +179,19 @@ impl Login {
         }
     }
 
-    /// The Set-Cookie value that signs a browser in: for a week, or until it closes.
-    fn cookie(&self, headers: &HeaderMap, remember: bool) -> String {
-        let (lifetime, age) = if remember {
-            (SESSION_SECONDS, format!("; Max-Age={SESSION_SECONDS}"))
-        } else {
-            (24 * 3600, String::new())
+    /// The Set-Cookie value that signs a browser in.
+    fn cookie(&self, headers: &HeaderMap, stay: Stay) -> String {
+        let (value, age) = match stay {
+            Stay::Brief => (self.session_of(BRIEF, now() + 24 * 3600), String::new()),
+            Stay::Week => (
+                self.session(now() + SESSION_SECONDS),
+                format!("; Max-Age={SESSION_SECONDS}"),
+            ),
+            Stay::Device => (
+                self.session(now() + DEVICE_SECONDS),
+                format!("; Max-Age={DEVICE_SECONDS}"),
+            ),
         };
-        let value = self.session(now() + lifetime);
         format!(
             "{SESSION_COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax{age}{}",
             secure(headers)
@@ -237,6 +253,14 @@ impl Login {
         let user_ok = self.user.as_deref().is_none_or(|u| same(user, u));
         same(password, &self.password) && user_ok
     }
+}
+
+/// How long a browser stays signed in: until it closes, for a week, or for good.
+#[derive(Clone, Copy)]
+enum Stay {
+    Brief,
+    Week,
+    Device,
 }
 
 /// Compares in time that depends only on the lengths, not on where the bytes differ.
@@ -324,7 +348,12 @@ async fn sign_in(login: &Login, from: &str, req: Request) -> Response {
         }
         Tried::Locked(wait) => return locked(wait, true),
     }
-    let cookie = login.cookie(&headers, form.remember.is_some());
+    let stay = match form.remember.as_deref() {
+        None => Stay::Brief,
+        Some("device") => Stay::Device,
+        Some(_) => Stay::Week,
+    };
+    let cookie = login.cookie(&headers, stay);
     (
         StatusCode::SEE_OTHER,
         [
@@ -333,6 +362,20 @@ async fn sign_in(login: &Login, from: &str, req: Request) -> Response {
         ],
     )
         .into_response()
+}
+
+/// The page runs as an app on the home screen: its device stays signed in, unless its user
+/// chose not to be remembered. Changing the password ends this, as it does every session.
+fn trust(login: &Login, headers: &HeaderMap) -> Response {
+    match login.current_session(headers, now()) {
+        None => StatusCode::UNAUTHORIZED.into_response(),
+        Some((id, _)) if id.starts_with(BRIEF) => StatusCode::NO_CONTENT.into_response(),
+        Some(_) => (
+            StatusCode::NO_CONTENT,
+            [(header::SET_COOKIE, login.cookie(headers, Stay::Device))],
+        )
+            .into_response(),
+    }
 }
 
 fn sign_out(login: &Login, headers: &HeaderMap) -> Response {
@@ -353,6 +396,7 @@ pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) ->
     if req.method() == Method::POST {
         match req.uri().path() {
             "/login" => return sign_in(&login, &from, req).await,
+            "/trust" => return trust(&login, req.headers()),
             "/logout" => return sign_out(&login, req.headers()),
             _ => {}
         }
@@ -383,7 +427,7 @@ pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) ->
     if password || session {
         // Opening the page with the password signs the browser in.
         let sign_in = password && matches!(req.uri().path(), "/" | "/index.html");
-        let cookie = sign_in.then(|| login.cookie(req.headers(), true));
+        let cookie = sign_in.then(|| login.cookie(req.headers(), Stay::Week));
         let mut resp = next.run(req).await;
         if let Some(v) = cookie.and_then(|c| c.parse().ok()) {
             resp.headers_mut().append(header::SET_COOKIE, v);
@@ -541,6 +585,27 @@ mod tests {
             let uri: Uri = path.parse().unwrap();
             assert!(login.admits(&uri, &none) && !login.has_password(&uri, &none));
         }
+    }
+
+    #[test]
+    fn an_installed_page_stays_signed_in() {
+        let (login, _) = with_random_password(None);
+        let ask = |value: &str| {
+            let mut h = HeaderMap::new();
+            let cookie = format!("{SESSION_COOKIE}={value}");
+            h.insert(header::COOKIE, cookie.parse().unwrap());
+            trust(&login, &h)
+        };
+        let resp = ask(&login.session(now() + 60));
+        let set = resp.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(set.contains(&format!("Max-Age={DEVICE_SECONDS}")));
+        let value = set.split([';', '=']).nth(1).unwrap();
+        assert!(ask(value).headers().contains_key(header::SET_COOKIE));
+        // Not without a session, nor for one that was to end with the browser.
+        assert_eq!(ask("x").status(), StatusCode::UNAUTHORIZED);
+        let brief = login.session_of(BRIEF, now() + 60);
+        assert_eq!(ask(&brief).status(), StatusCode::NO_CONTENT);
+        assert!(!ask(&brief).headers().contains_key(header::SET_COOKIE));
     }
 
     #[test]

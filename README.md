@@ -396,9 +396,12 @@ localhost:
 | Safari 16.4+ and any browser on iPhone or iPad (sound needs Safari 26) | Yes   |
 | Firefox for Android                                                    | No    |
 
-Phones and tablets get touch input (tap to click, drag, long press to right click, pinch
-to zoom, two fingers to move around a zoomed-in view and scroll) and an on-screen
-keyboard.
+Phones and tablets get touch input as in their own apps (tap to click, swipe to scroll,
+pinch to zoom, long press to right click, or to drag when the finger then moves) and an
+on-screen keyboard. On an iPhone's home screen, a swipe from the left edge goes back
+on the desktop.
+A tap in a text field brings the keyboard up (on Linux desktops), and holding its space bar
+moves the desktop's text cursor on iPhones.
 The toolbar's trackpad button switches to trackpad mode, which works like a laptop's
 trackpad: one finger moves a cursor from where it is (farther the faster it moves), a
 tap clicks and a two-finger tap right clicks where the cursor is, and press and hold,

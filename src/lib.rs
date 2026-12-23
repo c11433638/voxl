@@ -16,6 +16,8 @@ mod corners;
 mod desktop;
 mod encoder;
 #[cfg(target_os = "linux")]
+mod field;
+#[cfg(target_os = "linux")]
 mod file_drop;
 mod files;
 mod guesses;

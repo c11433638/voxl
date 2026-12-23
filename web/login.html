@@ -74,10 +74,22 @@
 			/></label>
 			<label
 				><input type="checkbox" name="remember" value="1" checked />
-				记住此浏览器 7 天</label
+				<span id="remember">记住此浏览器 7 天</span></label
 			>
 			<p role="alert" {{hidden}}>{{problem}}</p>
 			<button type="submit">登录</button>
 		</form>
+		<script>
+			// On the home screen this is an app, on a device of its own.
+			if (
+				navigator.standalone ||
+				matchMedia('(display-mode: standalone), (display-mode: fullscreen)')
+					.matches
+			) {
+				document.querySelector('[name=remember]').value = 'device';
+				document.getElementById('remember').textContent =
+					'信任此设备,以后不用再输密码';
+			}
+		</script>
 	</body>
 </html>

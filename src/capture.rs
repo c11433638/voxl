@@ -228,6 +228,7 @@ impl Capturer {
                         e.area.height
                     );
                 }
+                crate::field::changed(e.area.width.into(), e.area.height.into());
                 let top = (e.area.y as i32).clamp(0, self.height as i32) as u32;
                 let bot =
                     (e.area.y as i32 + e.area.height as i32).clamp(0, self.height as i32) as u32;

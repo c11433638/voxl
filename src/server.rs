@@ -437,6 +437,20 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 });
             }
         }
+        // A phone tapped: does it need its keyboard?
+        #[cfg(target_os = "linux")]
+        "fi" => {
+            if let Some(n) = num::<u32>(&mut it) {
+                let (hub, client) = (s.hub.clone(), c.clone());
+                let display = s.display.clone();
+                tokio::spawn(async move {
+                    let on = crate::field::clicked(hub, display).await;
+                    client.send(Out::Text(format!(
+                        "{{\"t\":\"field\",\"n\":{n},\"on\":{on}}}"
+                    )));
+                });
+            }
+        }
         "s" => {
             if let (Some(dx), Some(dy)) = (num(&mut it), num(&mut it)) {
                 input(InputEvent::Scroll { dx, dy });
