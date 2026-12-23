@@ -25,7 +25,15 @@ const KEYS: Key[] = [
 	['Del', 0xffff],
 ];
 
-export function setupSoftKeys(app: App, keyboard: Keyboard) {
+/** Room (CSS px) to leave below the place being typed into. */
+const MARGIN = 48;
+
+/** `depth`: how far down the desktop (0 to 1) the pointer is, null before it moved. */
+export function setupSoftKeys(
+	app: App,
+	keyboard: Keyboard,
+	depth: () => number | null
+) {
 	const { kbd, surface } = app;
 	const bar = document.createElement('div');
 	bar.id = 'edit-keys';
@@ -55,37 +63,64 @@ export function setupSoftKeys(app: App, keyboard: Keyboard) {
 	button('收起键盘', () => kbd.blur());
 	document.body.append(bar);
 
-	// Where the finger last was on the desktop: most likely where the text goes.
-	let touchY: number | null = null;
+	// In fullscreen Android lays its keyboard over the page and the viewport keeps its
+	// size; only this API, where there is one, says how much is covered.
+	const { virtualKeyboard } = navigator as Navigator & {
+		virtualKeyboard?: EventTarget & {
+			overlaysContent: boolean;
+			boundingRect: DOMRect;
+		};
+	};
+	const fullscreen = matchMedia('(display-mode: fullscreen)');
+	function overlay() {
+		if (virtualKeyboard) virtualKeyboard.overlaysContent = fullscreen.matches;
+	}
+	overlay();
+	fullscreen.addEventListener('change', overlay);
+
+	/** The window's height without the keyboard. */
 	let full = window.innerHeight;
-	surface.addEventListener(
-		'pointerdown',
-		(e) => {
-			touchY = e.pointerType === 'touch' ? e.clientY : null;
-		},
-		{ capture: true }
-	);
+	/** How far the desktop is moved, in CSS pixels (0 or less). */
+	let shift = 0;
+	function move(to: number) {
+		shift = to;
+		surface.style.translate = to ? `0 ${to}px` : '';
+	}
+	/** Keeps what is being typed into, most likely where the last click was, between the
+	 * top of the window and `room`. */
+	function reveal(room: number) {
+		const r = surface.getBoundingClientRect();
+		const at = depth();
+		// Nothing clicked yet: rather the bottom, where chats and terminals have their input.
+		const y =
+			at === null
+				? Math.min(r.bottom - shift, full) - MARGIN
+				: r.top - shift + at * r.height;
+		if (y + shift < 0 || y + shift > room) move(Math.min(0, room - y));
+	}
 	function sync() {
 		const vv = window.visualViewport;
 		const focused = document.activeElement === kbd && !!kbd.dataset.soft;
 		if (!focused) full = window.innerHeight;
-		const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+		const bottom = Math.min(
+			vv ? vv.offsetTop + vv.height : window.innerHeight,
+			full - (virtualKeyboard?.boundingRect.height ?? 0)
+		);
 		const open = focused && full - bottom > 80;
-		const opened = open && bar.hidden;
 		bar.hidden = !open;
 		if (!open) {
-			surface.style.translate = '';
+			move(0);
 			keyboard.releaseSticky();
 			return;
 		}
-		bar.style.top = `${bottom - bar.offsetHeight}px`;
-		if (opened && touchY !== null) {
-			const room = bottom - bar.offsetHeight - 48;
-			surface.style.translate = `0 ${Math.min(0, room - touchY)}px`;
-		}
+		const top = bottom - bar.offsetHeight;
+		bar.style.top = `${top}px`;
+		// Again whenever the keyboard grows, as it does for its suggestions.
+		reveal(top - MARGIN);
 	}
 	kbd.addEventListener('focus', sync);
 	kbd.addEventListener('blur', () => setTimeout(sync, 50));
 	window.visualViewport?.addEventListener('resize', sync);
 	window.visualViewport?.addEventListener('scroll', sync);
+	virtualKeyboard?.addEventListener('geometrychange', sync);
 }

@@ -161,6 +161,8 @@ export function setupPointer(app: App, zoom: Zoom, onInteract: () => void) {
 	);
 
 	return {
+		/** How far down the desktop (0 to 1) the pointer is; null until it moves. */
+		depth: () => (pos && app.desk.h ? pos.y / app.desk.h : null),
 		/** Touch moves a cursor like a laptop's trackpad (touch.ts) instead of pointing. */
 		setTrackpad(on: boolean) {
 			trackpad = on;

@@ -111,7 +111,7 @@ function main() {
 	const session = createSession(app);
 	const resize = createResize(app);
 	const settings = setupSettings(app, keyboard, session, resize);
-	setupSoftKeys(app, keyboard);
+	setupSoftKeys(app, keyboard, pointer.depth);
 	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
 	const files = createFiles(app);
 	const mic = createMic(app);

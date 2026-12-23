@@ -59,7 +59,8 @@ pub fn index_html(title: &str) -> Bytes {
 }
 
 /// What a browser needs to install the page as an app: opened from the home screen, it
-/// fills the screen without the browser's bars.
+/// fills the screen without the browser's bars. Not "fullscreen": Android then lays the
+/// on-screen keyboard over the page without telling it, hiding what is being typed.
 pub fn manifest(title: &str) -> Bytes {
     let icon = |size: u32, purpose: &str| {
         serde_json::json!({
@@ -76,7 +77,7 @@ pub fn manifest(title: &str) -> Bytes {
         "lang": "zh-CN",
         "start_url": "./",
         "scope": "./",
-        "display": "fullscreen",
+        "display": "standalone",
         "background_color": "#000000",
         "theme_color": "#000000",
         // The mark sits well inside the safe zone, so launchers may crop the same images.
