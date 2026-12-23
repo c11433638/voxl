@@ -7,6 +7,8 @@ export interface Prefs {
 	pasteIme: boolean;
 	/** The low-data picture: gray and coarser. */
 	eco: boolean;
+	/** Keep the desktop at the size of this browser's window. */
+	follow: boolean;
 }
 
 /** The key the first version of the wheel settings used; the rest joined them there. */
@@ -23,6 +25,7 @@ function load(): Prefs {
 		reverse: !!saved?.reverse,
 		pasteIme: !!saved?.pasteIme,
 		eco: !!saved?.eco,
+		follow: !!saved?.follow,
 	};
 }
 

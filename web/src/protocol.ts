@@ -97,6 +97,8 @@ export const cmd = {
 	eco: (on: boolean) => `eco,${on ? 1 : 0}`,
 	/** A desktop browser took over: undo the size a phone gave the desktop. */
 	phoneDone: 'pd',
+	/** A desktop browser picks the desktop's size, where phones may change it too. */
+	resolution: (w: number, h: number) => `res,${w},${h}`,
 	/** Change shared settings; null for the server's defaults. */
 	tune: (change: Partial<TuningValues> | null) =>
 		`set,${JSON.stringify(change)}`,

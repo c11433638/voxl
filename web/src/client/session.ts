@@ -2,7 +2,7 @@
 // the background, and signing this browser out.
 import type { App } from './app';
 
-const BACKGROUND_MS = 3 * 60 * 1000;
+const BACKGROUND_MS = 5 * 60 * 1000;
 
 export type Session = ReturnType<typeof createSession>;
 

@@ -1,11 +1,13 @@
 // Presenting decoded frames and fitting the desktop to the window.
-import type { Stripe, StripeFrame } from '../protocol';
+import { cmd, type Stripe, type StripeFrame } from '../protocol';
 import type { App } from './app';
 
 interface StripeOut {
 	video: HTMLVideoElement;
+	track: MediaStreamTrack;
 	writer: WritableStreamDefaultWriter<VideoFrame>;
 	writing: boolean;
+	since: number;
 	next: VideoFrame | null;
 }
 
@@ -16,22 +18,27 @@ interface StripeOut {
  * in one message so they are written to their tracks together.
  */
 // At most one write in flight per track; a newer frame replaces a waiting one.
-function write(o: StripeOut, frame: VideoFrame) {
+function write(o: StripeOut, frame: VideoFrame, broken: () => void) {
 	if (o.writing) {
 		o.next?.close();
 		o.next = frame;
 		return;
 	}
 	o.writing = true;
+	o.since = performance.now();
 	o.writer
 		.write(frame)
-		.catch(() => {})
+		.catch(() => {
+			// A track the browser ended takes no more frames.
+			frame.close();
+			broken();
+		})
 		.finally(() => {
 			o.writing = false;
 			const next = o.next;
 			if (next) {
 				o.next = null;
-				write(o, next);
+				write(o, next, broken);
 			}
 		});
 }
@@ -68,17 +75,38 @@ export function createVideo(
 			video.play().catch(() => {});
 			outs.push({
 				video,
+				track: gen,
 				writer: gen.writable.getWriter(),
 				writing: false,
+				since: 0,
 				next: null,
 			});
 		}
 	}
 
+	let rebuilt = 0;
+	/** New tracks and a whole picture for them, when the old ones stopped working. */
+	function rebuild() {
+		const now = performance.now();
+		if (now - rebuilt < 2000) return;
+		rebuilt = now;
+		build(stripes);
+		app.send(cmd.keyframe);
+	}
+	/** After the page was hidden: browsers may have paused or ended the videos. */
+	function resume() {
+		const now = performance.now();
+		if (outs.some((o) => o.track.readyState === 'ended')) rebuild();
+		else if (outs.some((o) => o.writing && now - o.since > 1000)) rebuild();
+		else
+			for (const o of outs) if (o.video.paused) o.video.play().catch(() => {});
+	}
+
 	function present(parts: StripeFrame[]) {
+		if (outs.some((o) => o.track.readyState === 'ended')) rebuild();
 		for (const p of parts) {
 			const o = outs[p.i];
-			if (o) write(o, p.frame);
+			if (o) write(o, p.frame, () => o === outs[p.i] && rebuild());
 			else p.frame.close();
 		}
 	}
@@ -102,5 +130,5 @@ export function createVideo(
 		onLayout();
 	}
 
-	return { build, present, layout };
+	return { build, present, layout, resume };
 }

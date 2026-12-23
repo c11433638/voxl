@@ -79,8 +79,27 @@ impl Phone {
         }
     }
 
+    /// A desktop browser picked a size: it also becomes the one to go back to after a phone.
+    pub fn choose(self: &Arc<Self>, hub: &Arc<Hub>, want: (u32, u32)) {
+        let phone = {
+            let mut s = self.state.lock();
+            let phone = s.normal.is_some();
+            if phone {
+                s.normal = Some(want);
+                self.save(&s);
+            }
+            phone
+        };
+        if phone || want != size(hub) {
+            self.apply(hub, want, false);
+        }
+    }
+
     fn apply(self: &Arc<Self>, hub: &Arc<Hub>, want: (u32, u32), phone: bool) {
         let turn = self.turn.fetch_add(1, Ordering::SeqCst) + 1;
+        // Windows only need drawing afresh when the desktop's size changes, not each time
+        // someone comes back to the page.
+        let resized = want != size(hub);
         *hub.resize_req.lock() = (want != size(hub)).then_some(want);
         hub.wake();
         let (me, hub) = (self.clone(), hub.clone());
@@ -107,7 +126,9 @@ impl Phone {
                 s.fitted.dedup();
                 me.save(&s);
                 drop(s);
-                windows.refresh(&[]);
+                if resized {
+                    windows.refresh(&[]);
+                }
             } else {
                 if size(&hub) != want {
                     // Kept for the next desktop browser to try again.
@@ -116,7 +137,9 @@ impl Phone {
                 let fitted = std::mem::take(&mut *me.state.lock()).fitted;
                 me.save(&State::default());
                 windows.restore(&fitted);
-                windows.refresh(&fitted);
+                if resized {
+                    windows.refresh(&fitted);
+                }
             }
         });
     }

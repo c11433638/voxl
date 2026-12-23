@@ -158,12 +158,36 @@ function resetDecoder() {
 	order.length = 0;
 }
 
+let kfTimer: ReturnType<typeof setTimeout> | undefined;
+/** Asks for a keyframe, at most twice a second: the last request always goes out, as on a
+ * still screen nothing else would come to repeat it. */
 function requestKeyframe() {
-	const now = performance.now();
-	if (now - kfRequested > 500) {
-		kfRequested = now;
+	if (kfTimer !== undefined) return;
+	const wait = kfRequested + 500 - performance.now();
+	const ask = () => {
+		kfTimer = undefined;
+		kfRequested = performance.now();
 		send(cmd.keyframe);
-	}
+	};
+	if (wait <= 0) ask();
+	else kfTimer = setTimeout(ask, wait);
+}
+
+/** How long a decoder may sit on a picture. */
+const STUCK_MS = 2000;
+/** Times in a row the decoder produced nothing. Some phones' hardware ones never do, so
+ * after the second the browser's own decodes for as long as the page is open. */
+let stuck = 0;
+let software = false;
+/** Starts over when the oldest frame is not coming: nothing after it would be shown. */
+function checkStuck() {
+	const f = wantVideo && order.length ? frames.get(order[0]) : undefined;
+	if (!f || performance.now() - f.t0 < STUCK_MS) return;
+	stuck++;
+	if (stuck > 1) software = true;
+	post({ t: 'log', s: `decoder stuck (${stuck}), starting over` });
+	resetDecoder();
+	requestKeyframe();
 }
 
 const hex2 = (x: number) => x.toString(16).padStart(2, '0');
@@ -201,12 +225,21 @@ function makeDecoder(i: number, codec: string): VideoDecoder {
 	const dec = new VideoDecoder({
 		output: (frame) => {
 			const id = sd.ids.get(frame.timestamp);
-			sd.ids.delete(frame.timestamp);
+			// Pictures come out in order, so earlier ones still missing were lost. Frames
+			// must not wait for them: they would hold back all that follow, for good.
+			for (const [ts, lost] of sd.ids) {
+				if (ts > frame.timestamp) break;
+				sd.ids.delete(ts);
+				const l = ts < frame.timestamp ? frames.get(lost) : undefined;
+				if (l) l.need--;
+			}
 			const f = id === undefined ? undefined : frames.get(id);
 			if (!f) {
 				frame.close();
+				flush();
 				return;
 			}
+			stuck = 0;
 			f.got.push({ i, y: layout[i] ? layout[i][0] : 0, frame });
 			flush();
 		},
@@ -219,7 +252,7 @@ function makeDecoder(i: number, codec: string): VideoDecoder {
 	dec.configure({
 		codec,
 		optimizeForLatency: true,
-		hardwareAcceleration: 'no-preference',
+		hardwareAcceleration: software ? 'prefer-software' : 'no-preference',
 	});
 	return dec;
 }
@@ -349,6 +382,7 @@ function onAudio(b: Uint8Array) {
 }
 
 setInterval(() => {
+	checkStuck();
 	const now = performance.now();
 	const dt = (now - st.lastReport) / 1000;
 	const n = st.frames;

@@ -448,6 +448,17 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 p.leave(&s.hub);
             }
         }
+        // res,w,h: a desktop browser sets the size, where phones may change it too.
+        "res" if s.resize => {
+            if let (Some(p), Some(w), Some(h), Some(max)) = (
+                &s.phone,
+                num::<u32>(&mut it),
+                num::<u32>(&mut it),
+                *s.hub.resize_max.lock(),
+            ) {
+                p.choose(&s.hub, crate::screen::fit(w, h, max));
+            }
+        }
         "v" => {
             let on = rest == "1";
             c.video.store(on, Ordering::Relaxed);
@@ -585,6 +596,7 @@ mod tests {
         "t,text",
         "eco,1",
         "pd",
+        "res,1280,720",
         "set,{\"fps\":20}",
     ];
 

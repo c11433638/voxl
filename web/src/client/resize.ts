@@ -3,6 +3,7 @@
 // the window changes size (sidebar drags, fullscreen, rotating a tablet).
 import { cmd } from '../protocol';
 import type { App } from './app';
+import { prefs, savePrefs } from './prefs';
 
 const DEBOUNCE_MS = 250;
 /** Touch screens with a side up to this (CSS px) are phones. */
@@ -27,17 +28,18 @@ export function createResize(app: App) {
 
 	function send() {
 		if (!scale || !window.innerWidth || !window.innerHeight) return;
-		if (phoneOnly && !isPhone) return;
+		if (phoneOnly && !isPhone && !prefs.follow) return;
 		if (!app.kbd.dataset.soft || full.w !== window.innerWidth)
 			full = { w: window.innerWidth, h: window.innerHeight };
 		let s = override > 0 ? override : scale;
-		if (phoneOnly) s = Math.max(s, MIN_DESK_SIDE / Math.min(full.w, full.h));
+		if (phoneOnly && isPhone)
+			s = Math.max(s, MIN_DESK_SIDE / Math.min(full.w, full.h));
 		const w = Math.round(full.w * s);
 		const h = Math.round(full.h * s);
 		const key = `${w},${h}`;
 		if (key === last) return;
 		last = key;
-		app.send(cmd.resize(w, h));
+		app.send(phoneOnly && !isPhone ? cmd.resolution(w, h) : cmd.resize(w, h));
 	}
 
 	/** From each hello: whether the server resizes (and at what scale). */
@@ -53,7 +55,7 @@ export function createResize(app: App) {
 	/** This viewer starts using the desktop: give it the size it wants. */
 	function claim() {
 		last = '';
-		if (phoneOnly && !isPhone) app.send(cmd.phoneDone);
+		if (phoneOnly && !isPhone && !prefs.follow) app.send(cmd.phoneDone);
 		else send();
 	}
 	document.addEventListener('visibilitychange', () => {
@@ -66,6 +68,14 @@ export function createResize(app: App) {
 	});
 	return {
 		setup,
+		/** Whether this viewer may pick the desktop's size: phones get one that fits. */
+		canPick: () => phoneOnly && !isPhone,
+		/** Picks a size, or null to follow this window. */
+		pick(size: [w: number, h: number] | null) {
+			savePrefs({ follow: !size });
+			if (size) app.send(cmd.resolution(...size));
+			else claim();
+		},
 		closed() {
 			connected = false;
 		},

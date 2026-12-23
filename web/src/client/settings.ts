@@ -5,6 +5,7 @@ import type { App } from './app';
 import type { Keyboard } from './keyboard';
 import { notice } from './notice';
 import { prefs, savePrefs, SPEEDS } from './prefs';
+import type { createResize } from './resize';
 import type { Session } from './session';
 
 const mbps = (kbps: number) => `${kbps / 1000} Mbps`;
@@ -60,7 +61,22 @@ const TUNING: [
 	],
 ];
 
-export function setupSettings(app: App, keyboard: Keyboard, session: Session) {
+const SIZES: [w: number, h: number][] = [
+	[1280, 720],
+	[1360, 768],
+	[1440, 900],
+	[1600, 900],
+	[1920, 1080],
+	[1920, 1200],
+	[2560, 1440],
+];
+
+export function setupSettings(
+	app: App,
+	keyboard: Keyboard,
+	session: Session,
+	resize: ReturnType<typeof createResize>
+) {
 	const btn = document.createElement('button');
 	btn.type = 'button';
 	btn.id = 'settings-btn';
@@ -95,6 +111,28 @@ export function setupSettings(app: App, keyboard: Keyboard, session: Session) {
 		});
 		panel.append(b);
 	};
+
+	const sizes = document.createElement('select');
+	sizes.addEventListener('change', () =>
+		resize.pick(
+			sizes.value
+				? (sizes.value.split('x').map(Number) as [number, number])
+				: null
+		)
+	);
+	row('分辨率', sizes);
+	/** From each hello: the desktop's size now. */
+	function setSize(w: number, h: number) {
+		sizes.parentElement!.hidden = !resize.canPick();
+		const now = `${w}x${h}`;
+		const list = SIZES.map((s) => s.join('x'));
+		if (!list.includes(now)) list.unshift(now);
+		sizes.replaceChildren(
+			new Option(prefs.follow ? `跟随窗口(${w}×${h})` : '跟随窗口', ''),
+			...list.map((s) => new Option(s.replace('x', '×'), s))
+		);
+		sizes.value = prefs.follow ? '' : now;
+	}
 
 	const speed = document.createElement('select');
 	for (const s of SPEEDS) speed.add(new Option(`${s}×`, `${s}`));
@@ -183,5 +221,5 @@ export function setupSettings(app: App, keyboard: Keyboard, session: Session) {
 	);
 	app.tools.append(btn);
 	document.body.append(panel);
-	return { setTuning };
+	return { setSize, setTuning };
 }

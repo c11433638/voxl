@@ -109,12 +109,12 @@ function main() {
 	const pointer = setupPointer(app, zoom, onInteract);
 	const keyboard = setupKeyboard(app, clipboard, onInteract);
 	const session = createSession(app);
-	const settings = setupSettings(app, keyboard, session);
+	const resize = createResize(app);
+	const settings = setupSettings(app, keyboard, session, resize);
 	setupSoftKeys(app, keyboard);
 	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
 	const files = createFiles(app);
 	const mic = createMic(app);
-	const resize = createResize(app);
 
 	const offscreen = canvas.transferControlToOffscreen();
 	post(
@@ -135,6 +135,7 @@ function main() {
 	document.addEventListener('visibilitychange', () => {
 		updateVisibility();
 		if (document.hidden) app.send(cmd.releaseAll);
+		else video.resume();
 	});
 	window.addEventListener('resize', () => {
 		video.layout();
@@ -162,6 +163,7 @@ function main() {
 				mic.setup(!!m.mic && !app.readOnly);
 				updateDisplays(m.displays);
 				resize.setup(m.resize);
+				settings.setSize(m.w, m.h);
 				settings.setTuning(app.readOnly ? undefined : m.tuning, m.audio);
 				statusEl.style.display = 'none';
 				break;
