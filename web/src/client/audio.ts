@@ -8,8 +8,9 @@ export function createAudio(app: App) {
 
 	/** Starts (or resumes) playback; browsers only allow it after a user gesture. */
 	async function start() {
-		if (ac && ac.state === 'suspended') {
-			ac.resume().catch(() => {});
+		if (ac) {
+			// Also 'interrupted': iPhones stop the sound for calls and other apps.
+			if (ac.state !== 'running') ac.resume().catch(() => {});
 			return;
 		}
 		if (started || typeof AudioDecoder === 'undefined') return;
@@ -29,5 +30,21 @@ export function createAudio(app: App) {
 			console.warn('[voxl] audio unavailable', err);
 		}
 	}
+	// Not only the desktop unlocks sound: so do the toolbar and the settings. For a finger,
+	// browsers count lifting it as the gesture, not putting it down.
+	for (const type of [
+		'pointerdown',
+		'pointerup',
+		'touchend',
+		'click',
+		'keydown',
+	])
+		window.addEventListener(type, () => void start(), {
+			capture: true,
+			passive: true,
+		});
+	document.addEventListener('visibilitychange', () => {
+		if (!document.hidden) void start();
+	});
 	return { start };
 }
