@@ -50,12 +50,12 @@ function main() {
 	// plain HTTP from another machine can't decode the stream whatever the browser.
 	if (!window.isSecureContext) {
 		statusEl.textContent =
-			'voxl needs HTTPS or localhost: browsers only decode video on secure pages. Serve it over HTTPS, or forward the port and open localhost.';
+			'需要用 HTTPS 或 localhost 打开:浏览器只在安全页面上解码视频。请改用 HTTPS 地址,或转发端口后打开 localhost。';
 		return;
 	}
 	if (!('VideoDecoder' in window) || !canvas.transferControlToOffscreen) {
 		statusEl.textContent =
-			'This browser lacks WebCodecs/OffscreenCanvas support.';
+			'这个浏览器不支持 WebCodecs/OffscreenCanvas,请更新或换一个浏览器。';
 		return;
 	}
 
@@ -174,7 +174,7 @@ function main() {
 					resize.closed();
 					void session.checkLogin();
 					statusEl.style.display = '';
-					statusEl.textContent = 'Reconnecting…';
+					statusEl.textContent = '正在重新连接…';
 				}
 				if (m.s === 'open') updateVisibility(true);
 				break;

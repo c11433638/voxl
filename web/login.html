@@ -4,7 +4,10 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>登录远程桌面</title>
+		<meta name="theme-color" content="#14181f" />
 		<link rel="icon" href="favicon.ico" />
+		<link rel="manifest" href="manifest.webmanifest" />
+		<link rel="apple-touch-icon" href="icon-180.png" />
 		<style>
 			body {
 				margin: 0;
@@ -73,7 +76,7 @@
 				><input type="checkbox" name="remember" value="1" checked />
 				记住此浏览器 7 天</label
 			>
-			<p role="alert" {{failed}}>密码不对,请重试。</p>
+			<p role="alert" {{hidden}}>{{problem}}</p>
 			<button type="submit">登录</button>
 		</form>
 	</body>

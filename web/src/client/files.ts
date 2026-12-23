@@ -4,7 +4,7 @@
 import type { FilesConfig } from '../protocol';
 import type { App } from './app';
 import { el } from './app';
-import { CHANGES, fileUrl, uploadFile } from './transfer';
+import { CHANGES, explain, fileUrl, uploadFile } from './transfer';
 
 interface Entry {
 	name: string;
@@ -67,7 +67,7 @@ const ICON_CHEVRON = svg(
 );
 
 const api = fileUrl;
-const label = (p: string) => (p ? p.split('/').pop()! : 'Home');
+const label = (p: string) => (p ? p.split('/').pop()! : '主目录');
 const join = (a: string, b: string) => (a ? a + '/' : '') + b;
 const size = (n: number) =>
 	n < 1024
@@ -81,8 +81,11 @@ function when(t: number) {
 	const d = new Date(t),
 		now = new Date();
 	if (d.toDateString() === now.toDateString())
-		return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-	return d.toLocaleDateString([], {
+		return d.toLocaleTimeString('zh-CN', {
+			hour: 'numeric',
+			minute: '2-digit',
+		});
+	return d.toLocaleDateString('zh-CN', {
 		month: 'short',
 		day: 'numeric',
 		year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric',
@@ -175,12 +178,11 @@ export function createFiles(app: App) {
 		uploadBtn.style.display = cfg.upload ? '' : 'none';
 		uploadDirBtn.style.display = cfg.upload ? '' : 'none';
 		footer.textContent = [
-			cfg.upload &&
-				'Drop files or folders anywhere on the screen to upload them here.',
-			cfg.download && 'Click a file to download it; folders download as zips.',
+			cfg.upload && '把文件或文件夹拖到画面任意位置,就会上传到这里。',
+			cfg.download && '点文件即可下载;文件夹会打包成 zip 下载。',
 		]
 			.filter(Boolean)
-			.join(' ');
+			.join('');
 	}
 	function open() {
 		if (!cfg) return;
@@ -211,8 +213,8 @@ export function createFiles(app: App) {
 			if (quiet) return;
 			shown = '';
 			empty(
-				'Can’t open this folder',
-				d?.error || 'The computer did not respond. Try again in a moment.'
+				'打不开这个文件夹',
+				d ? explain(d.error) : '服务器没有响应,请稍后再试。'
 			);
 			return;
 		}
@@ -234,7 +236,7 @@ export function createFiles(app: App) {
 			a.addEventListener('click', () => load(path));
 			crumbs.append(a);
 		};
-		crumb('Home', '');
+		crumb('主目录', '');
 		parts.forEach((p, i) => {
 			crumbs.insertAdjacentHTML('beforeend', ICON_CHEVRON);
 			crumb(p, parts.slice(0, i + 1).join('/'));
@@ -251,10 +253,10 @@ export function createFiles(app: App) {
 		);
 		if (!entries.length)
 			empty(
-				'No files yet',
+				'还没有文件',
 				cfg?.upload
-					? 'Drop files anywhere on the screen, or use Upload, to add them here.'
-					: 'Files in this folder will show up here.'
+					? '把文件拖到画面任意位置,或点“上传”,就会放到这里。'
+					: '这个文件夹里的文件会显示在这里。'
 			);
 		for (const en of entries) {
 			const row = document.createElement('div');
@@ -264,7 +266,7 @@ export function createFiles(app: App) {
 				const b = document.createElement('button');
 				b.className = 'ib sm f-dl';
 				b.type = 'button';
-				b.title = `Download ${en.name} as a zip`;
+				b.title = `把 ${en.name} 打包成 zip 下载`;
 				b.setAttribute('aria-label', b.title);
 				b.innerHTML = ICON_DOWNLOAD;
 				b.addEventListener('click', (e) => {
@@ -290,9 +292,9 @@ export function createFiles(app: App) {
 				row.append(b);
 			}
 			row.title = en.dir
-				? `Open ${en.name}`
+				? `打开 ${en.name}`
 				: cfg?.download
-					? `Download ${en.name}`
+					? `下载 ${en.name}`
 					: en.name;
 			const path = join(cwd, en.name);
 			if (en.dir) row.addEventListener('click', () => load(path));
@@ -360,7 +362,7 @@ export function createFiles(app: App) {
 		dir: string
 	) {
 		if (!picked.length) return;
-		notifyDrop(`Uploading to ${label(dir)}…`);
+		notifyDrop(`正在上传到 ${label(dir)}…`);
 		const batch: DropBatch = {
 			id: null,
 			dir,
@@ -440,7 +442,7 @@ export function createFiles(app: App) {
 		const row = document.createElement('div');
 		row.className = 'f-up';
 		row.innerHTML =
-			'<div class="f-up-top"><span class="f-name"></span><span class="f-meta">Waiting…</span></div><div class="f-bar"><i></i></div>';
+			'<div class="f-up-top"><span class="f-name"></span><span class="f-meta">等待中…</span></div><div class="f-bar"><i></i></div>';
 		row.querySelector('.f-name')!.textContent = name;
 		uploads.prepend(row);
 		return row;
@@ -448,21 +450,21 @@ export function createFiles(app: App) {
 	function groupStatus(g: Group, current = 0) {
 		const pct = g.bytes ? ((g.sent + current) / g.bytes) * 100 : 100;
 		g.row.querySelector<HTMLElement>('.f-bar i')!.style.width = `${pct}%`;
-		const n = `${g.done} of ${g.files} file${g.files === 1 ? '' : 's'}`;
-		status(g.row, `${n} · ${Math.floor(pct)}% of ${size(g.bytes)}`);
+		const n = `${g.done}/${g.files} 个文件`;
+		status(g.row, `${n} · ${Math.floor(pct)}%,共 ${size(g.bytes)}`);
 	}
 	function groupFinished(g: Group, dir: string) {
 		if (g.done + g.failed < g.files) return;
 		if (g.failed)
-			status(g.row, `${g.failed} of ${g.files} files failed`, 'err');
+			status(g.row, `${g.files} 个文件中有 ${g.failed} 个上传失败`, 'err');
 		else {
-			status(g.row, `Uploaded to ${label(dir)}`, 'done');
+			status(g.row, `已上传到 ${label(dir)}`, 'done');
 			setTimeout(() => g.row.remove(), 6000);
 		}
 	}
 	async function finishDrop(batch: DropBatch) {
-		const failures = batch.failed ? ` · ${batch.failed} failed to upload` : '';
-		const saved = `${batch.saved} saved to ${label(batch.dir)}`;
+		const failures = batch.failed ? ` · ${batch.failed} 个上传失败` : '';
+		const saved = `${batch.saved} 个已保存到 ${label(batch.dir)}`;
 		let dropped = false;
 		if (batch.id) {
 			try {
@@ -477,12 +479,12 @@ export function createFiles(app: App) {
 			}
 		}
 		const result = dropped
-			? `Dropped into app: ${batch.receipts.length}`
-			: 'App drop not confirmed';
+			? `已放进应用:${batch.receipts.length} 个`
+			: '应用没有确认收到';
 		notifyDrop(
 			batch.saved
 				? `${result} · ${saved}${failures}`
-				: `${batch.failed} failed to upload`,
+				: `${batch.failed} 个上传失败`,
 			6000
 		);
 	}
@@ -504,7 +506,7 @@ export function createFiles(app: App) {
 					if (g) return groupStatus(g, sent);
 					const pct = u.f.size ? (sent / u.f.size) * 100 : 100;
 					bar.style.width = `${pct}%`;
-					status(u.row, `${Math.floor(pct)}% of ${size(u.f.size)}`);
+					status(u.row, `${Math.floor(pct)}%,共 ${size(u.f.size)}`);
 				},
 			});
 			ok = true;
@@ -517,7 +519,7 @@ export function createFiles(app: App) {
 				const saved = (d.path || '').split('/').pop();
 				if (saved && saved !== u.f.name)
 					u.row.querySelector('.f-name')!.textContent = saved;
-				status(u.row, `Uploaded to ${label(u.dir)}`, 'done');
+				status(u.row, `已上传到 ${label(u.dir)}`, 'done');
 				setTimeout(() => u.row.remove(), 6000);
 			}
 			if (u.dir === cwd) load(cwd, true);
@@ -592,7 +594,7 @@ export function createFiles(app: App) {
 	function dropHint(e: DragEvent) {
 		const direct = !!dropPoint(e);
 		drop.classList.toggle('passthrough', direct);
-		dropTitle.textContent = direct ? 'Drop into app' : 'Drop to upload';
+		dropTitle.textContent = direct ? '松开即可放进应用' : '松开即可上传';
 		dropDir.textContent = label(direct ? cfg!.dir : cwd);
 	}
 	window.addEventListener('dragenter', (e) => {

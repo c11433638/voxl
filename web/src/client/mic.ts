@@ -17,7 +17,7 @@ export function createMic(app: App) {
 		btn.classList.toggle('on', on);
 		btn.setAttribute('aria-pressed', String(on));
 		if (!btn.classList.contains('err'))
-			btn.title = on ? 'Turn microphone off' : 'Turn microphone on';
+			btn.title = on ? '关闭麦克风' : '打开麦克风';
 		// While the mic is live the toolbar stays up as a recording indicator.
 		app.tools.classList.toggle('mic-on', on);
 	}
@@ -118,8 +118,8 @@ export function createMic(app: App) {
 			btn.classList.add('err');
 			btn.title =
 				err instanceof DOMException && err.name === 'NotAllowedError'
-					? 'Microphone access was blocked'
-					: 'No microphone available';
+					? '麦克风权限被拒绝,请在浏览器里允许'
+					: '没有可用的麦克风';
 		}
 		show();
 	}

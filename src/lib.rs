@@ -18,6 +18,7 @@ mod encoder;
 #[cfg(target_os = "linux")]
 mod file_drop;
 mod files;
+mod guesses;
 mod help;
 mod hub;
 #[cfg(target_os = "linux")]
@@ -368,6 +369,10 @@ async fn serve(a: HashMap<String, String>) {
             log::error!("{e}");
             std::process::exit(1);
         });
+    // --title: the browser tab's title, and the app's name once installed.
+    let title = a
+        .get("title")
+        .map_or("Voxl Computer Stream", |t| t.as_str());
     #[cfg(target_os = "linux")]
     let phone_display = display.clone();
     let state = server::AppState {
@@ -387,13 +392,10 @@ async fn serve(a: HashMap<String, String>) {
             hub.clone(),
             std::time::Duration::from_secs_f64(range_max(a.get("max-record-seconds"), 300.0)),
         ),
-        // --title: the browser tab's title.
-        index: server::index_html(
-            a.get("title")
-                .map_or("Voxl Computer Stream", |t| t.as_str()),
-        ),
+        index: server::index_html(title),
         favicon,
         favicon_type,
+        manifest: server::manifest(title),
     };
     // --allowed-hosts and --allowed-origins: the host names and other sites voxl answers
     // besides IP addresses, localhost and its own page (see access.rs).
@@ -489,5 +491,6 @@ async fn serve(a: HashMap<String, String>) {
     let listener = listener.tap_io(|tcp| {
         let _ = tcp.set_nodelay(true);
     });
+    let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     axum::serve(listener, app).await.unwrap();
 }

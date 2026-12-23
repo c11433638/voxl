@@ -3,8 +3,11 @@
 //! (web/login.html) that gives it a session cookie and can stay signed in for a week, or
 //! opens a link with the password in `?token=`, which the page passes on to its socket and its
 //! file requests. Programs send `Authorization: Bearer <password>` or Basic credentials
-//! (`curl -u :<password>`), with any user name unless --basic-auth-user names one.
+//! (`curl -u :<password>`), with any user name unless --basic-auth-user names one. An
+//! address that keeps sending wrong passwords, whichever way, is locked out for a while
+//! (guesses.rs); browsers already signed in from there keep working.
 
+use crate::guesses::{Guesses, Tried};
 use axum::extract::{FromRequest, Query, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::Next;
@@ -23,6 +26,10 @@ const PUBLIC: &[&str] = &[
     "/audio.js",
     "/mic.js",
     "/favicon.ico",
+    "/manifest.webmanifest",
+    "/icon-180.png",
+    "/icon-192.png",
+    "/icon-512.png",
     "/inter.woff2",
     "/healthz",
 ];
@@ -39,6 +46,8 @@ pub struct Login {
     /// cookies themselves outlive a restart.
     revoked: parking_lot::Mutex<HashMap<String, u64>>,
     revoked_file: Option<PathBuf>,
+    /// Wrong passwords by the address they came from.
+    guesses: Guesses,
 }
 
 impl Login {
@@ -48,6 +57,7 @@ impl Login {
             password,
             revoked: Default::default(),
             revoked_file: None,
+            guesses: Guesses::default(),
         }
     }
 
@@ -77,7 +87,8 @@ impl Login {
         &self.password
     }
 
-    /// Whether a request to `uri` with these headers may go through.
+    /// Whether a request to `uri` with these headers may go through, wrong guesses aside.
+    #[cfg(test)]
     fn admits(&self, uri: &Uri, headers: &HeaderMap) -> bool {
         PUBLIC.contains(&uri.path())
             || self.has_password(uri, headers)
@@ -171,6 +182,24 @@ impl Login {
         )
     }
 
+    /// What the request sends as its password, right or wrong, to tell guesses apart.
+    fn attempt(uri: &Uri, headers: &HeaderMap) -> Option<String> {
+        let authorization = headers
+            .get(header::AUTHORIZATION)
+            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+        let token = Query::<HashMap<String, String>>::try_from_uri(uri)
+            .ok()
+            .and_then(|mut q| q.0.remove("token"));
+        match (authorization, token) {
+            (None, None) => None,
+            (a, t) => Some(format!(
+                "{}\0{}",
+                a.unwrap_or_default(),
+                t.unwrap_or_default()
+            )),
+        }
+    }
+
     /// Whether the request itself carries the password. Only this may start a session.
     fn has_password(&self, uri: &Uri, headers: &HeaderMap) -> bool {
         let authorization = headers
@@ -240,9 +269,10 @@ fn secure(headers: &HeaderMap) -> &'static str {
     }
 }
 
-fn login_page(failed: bool) -> Response {
-    let page =
-        include_str!("../web/login.html").replace("{{failed}}", if failed { "" } else { "hidden" });
+fn login_page(problem: Option<&str>) -> Response {
+    let page = include_str!("../web/login.html")
+        .replace("{{hidden}}", if problem.is_some() { "" } else { "hidden" })
+        .replace("{{problem}}", problem.unwrap_or(""));
     (
         StatusCode::UNAUTHORIZED,
         [
@@ -254,6 +284,25 @@ fn login_page(failed: bool) -> Response {
         .into_response()
 }
 
+/// The answer to an address that is locked out for another `wait` seconds.
+fn locked(wait: u64, html: bool) -> Response {
+    let mut resp = if html {
+        let minutes = wait.div_ceil(60);
+        login_page(Some(&format!("密码错误次数太多,请 {minutes} 分钟后再试。")))
+    } else {
+        "too many wrong passwords, try again later".into_response()
+    };
+    *resp.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+    resp.headers_mut().insert(header::RETRY_AFTER, wait.into());
+    resp
+}
+
+/// Slows down guessing.
+async fn wrong_password(from: &str) {
+    log::warn!("wrong password from {from}");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+}
+
 #[derive(serde::Deserialize)]
 struct SignIn {
     #[serde(default)]
@@ -261,15 +310,20 @@ struct SignIn {
     remember: Option<String>,
 }
 
-async fn sign_in(login: &Login, req: Request) -> Response {
+async fn sign_in(login: &Login, from: &str, req: Request) -> Response {
     let headers = req.headers().clone();
-    let form = axum::Form::<SignIn>::from_request(req, &()).await;
-    let Some(form) = form.ok().filter(|f| same(&f.password, &login.password)) else {
-        log::warn!("sign-in with a wrong password");
-        // Slows down guessing.
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        return login_page(true);
+    let Ok(form) = axum::Form::<SignIn>::from_request(req, &()).await else {
+        return login_page(None);
     };
+    let right = same(&form.password, &login.password);
+    match login.guesses.tried(from, &form.password, right, now()) {
+        Tried::Right => {}
+        Tried::Wrong => {
+            wrong_password(from).await;
+            return login_page(Some("密码不对,请重试。"));
+        }
+        Tried::Locked(wait) => return locked(wait, true),
+    }
     let cookie = login.cookie(&headers, form.remember.is_some());
     (
         StatusCode::SEE_OTHER,
@@ -295,18 +349,40 @@ fn sign_out(login: &Login, headers: &HeaderMap) -> Response {
 /// Middleware for every route: a request without the password gets the login page (or, from
 /// a program, 401 with a Basic challenge) instead of the handler's answer.
 pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) -> Response {
+    let from = crate::guesses::sender(&req);
     if req.method() == Method::POST {
         match req.uri().path() {
-            "/login" => return sign_in(&login, req).await,
+            "/login" => return sign_in(&login, &from, req).await,
             "/logout" => return sign_out(&login, req.headers()),
             _ => {}
         }
     }
-    if login.admits(req.uri(), req.headers()) {
-        // Opening the page with the password signs the browser in. Public paths are
-        // admitted without one, so being admitted is not enough to get a session.
-        let sign_in = matches!(req.uri().path(), "/" | "/index.html")
-            && login.has_password(req.uri(), req.headers());
+    if PUBLIC.contains(&req.uri().path()) {
+        return next.run(req).await;
+    }
+    let html = req
+        .headers()
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/html"));
+    // A session goes first: a signed-in page isn't held up by the wrong guesses of others
+    // behind the same address, nor by an outdated password in its own link.
+    let session = login.has_session(req.headers(), now());
+    let mut password = false;
+    if let Some(attempt) = Login::attempt(req.uri(), req.headers()) {
+        password = login.has_password(req.uri(), req.headers());
+        if password || !session {
+            match login.guesses.tried(&from, &attempt, password, now()) {
+                Tried::Right => {}
+                Tried::Wrong => wrong_password(&from).await,
+                Tried::Locked(_) if session => password = false,
+                Tried::Locked(wait) => return locked(wait, html),
+            }
+        }
+    }
+    if password || session {
+        // Opening the page with the password signs the browser in.
+        let sign_in = password && matches!(req.uri().path(), "/" | "/index.html");
         let cookie = sign_in.then(|| login.cookie(req.headers(), true));
         let mut resp = next.run(req).await;
         if let Some(v) = cookie.and_then(|c| c.parse().ok()) {
@@ -314,14 +390,8 @@ pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) ->
         }
         return resp;
     }
-    let has = |name, part| {
-        req.headers()
-            .get(name)
-            .and_then(|v: &header::HeaderValue| v.to_str().ok())
-            .is_some_and(|v| v.contains(part))
-    };
-    if has(header::ACCEPT, "text/html") {
-        return login_page(false);
+    if html {
+        return login_page(None);
     }
     // The page's own requests after a session ended: a challenge would make the browser
     // open its password prompt over the page, which reloads to the login page itself.
