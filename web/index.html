@@ -234,8 +234,7 @@
 				top: auto;
 				bottom: 12px;
 			}
-			/* A live microphone keeps it in sight. */
-			#tools.touch.away:not(.mic-on) {
+			#tools.touch.away {
 				visibility: hidden;
 				pointer-events: none;
 			}
@@ -263,6 +262,10 @@
 				border-radius: 3px;
 				background: rgba(150, 150, 150, 0.6);
 				box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+			}
+			/* Red while the microphone is live. */
+			body:has(#tools.mic-on) #tools-handle::after {
+				background: var(--negative);
 			}
 			#tools-handle[hidden] {
 				display: none;

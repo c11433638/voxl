@@ -188,6 +188,7 @@ pub fn router(state: AppState) -> Router {
                 .get(files::upload_state)
                 .delete(files::cancel_upload),
         )
+        .route("/files/lane", get(crate::lanes::lane))
         .with_state(state.files.clone());
     use crate::record;
     let record_routes = Router::new()
@@ -218,6 +219,7 @@ pub fn router(state: AppState) -> Router {
         .route("/worker.js", bundled!("worker.js"))
         .route("/audio.js", bundled!("audio.js"))
         .route("/mic.js", bundled!("mic.js"))
+        .route("/sw.js", bundled!("sw.js"))
         .route("/favicon.ico", get(favicon_route))
         .route("/manifest.webmanifest", get(manifest_route))
         .route("/icon-180.png", asset!("icon-180.png", "image/png"))
@@ -397,7 +399,7 @@ async fn handle_socket(socket: WebSocket, s: AppState) {
                     InputEvent::Clipboard(crate::desktop::ClipContent::Image(b[1..].to_vec())),
                 );
             }
-            // 0x12: microphone Opus packet, 0x13: microphone PCM (s16le mono 48 kHz).
+            // 0x12: microphone Opus packet, 0x13: microphone PCM (s16le mono 16 kHz).
             Message::Binary(b) if matches!(b.first(), Some(0x12 | 0x13)) && b.len() > 1 => {
                 if let Some(tx) = &s.mic {
                     let data = b.slice(1..);

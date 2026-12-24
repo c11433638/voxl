@@ -38,11 +38,13 @@ pub struct Chunked(parking_lot::Mutex<HashMap<String, (Arc<Piece>, Instant)>>);
 /// One upload. A page only sends the next request for it when it gave up on the one
 /// before, which may still wait for a connection that is long gone: that one ends then.
 #[derive(Default)]
-struct Piece {
+pub(crate) struct Piece {
     /// The reply, once the file is complete: the page may ask again if that got lost.
-    done: tokio::sync::Mutex<Option<String>>,
+    pub(crate) done: tokio::sync::Mutex<Option<String>>,
     /// Counts the requests; only the latest goes on.
     turn: tokio::sync::watch::Sender<u64>,
+    /// Which chunks are here, for an upload over several connections (see lanes.rs).
+    pub(crate) have: parking_lot::Mutex<Option<crate::lanes::Have>>,
 }
 
 impl Piece {
@@ -63,7 +65,7 @@ impl Piece {
 const PART_TTL: Duration = Duration::from_secs(24 * 3600);
 
 impl Chunked {
-    fn get(&self, id: &str) -> Arc<Piece> {
+    pub(crate) fn get(&self, id: &str) -> Arc<Piece> {
         let mut all = self.0.lock();
         all.retain(|_, (_, at)| at.elapsed() < PART_TTL);
         let entry = all
@@ -75,12 +77,12 @@ impl Chunked {
 }
 
 /// Where a chunked upload collects its pieces.
-fn part_path(dir: &Path, id: &str) -> PathBuf {
+pub(crate) fn part_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!(".voxl-{id}.part"))
 }
 
 /// Removes pieces of uploads that nobody went on with for long.
-fn clean_parts(dir: &Path) {
+pub(crate) fn clean_parts(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -151,7 +153,7 @@ pub const UPLOAD_HEADER: &str = "x-voxl-upload";
 
 type Q = Query<HashMap<String, String>>;
 
-fn err(code: StatusCode, msg: &str) -> Response {
+pub(crate) fn err(code: StatusCode, msg: &str) -> Response {
     (
         code,
         [(header::CONTENT_TYPE, "application/json")],
@@ -520,6 +522,63 @@ fn unique(dir: &Path, name: &str) -> PathBuf {
         .unwrap()
 }
 
+/// The folder an upload goes to, created as needed, and the file's name.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn destination(
+    f: &Files,
+    q: &HashMap<String, String>,
+) -> Result<(PathBuf, String), Response> {
+    let Some(name) = q.get("name").and_then(|n| clean_name(n)) else {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid file name"));
+    };
+    let rel = q
+        .get("path")
+        .cloned()
+        .unwrap_or_else(|| f.default_dir.clone());
+    let dir = f.resolve(&rel, rel != f.default_dir)?;
+    if rel == f.default_dir && tokio::fs::create_dir_all(&dir).await.is_err() {
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "cannot create the upload folder",
+        ));
+    }
+    if !dir.is_dir() {
+        return Err(err(StatusCode::NOT_FOUND, "not a folder"));
+    }
+    // Folder uploads: `sub` is the file's folder inside the upload ("Photos/2024"),
+    // created as needed. Folders that already exist are merged into.
+    let sub = q.get("sub").map(String::as_str).unwrap_or("");
+    let mut dir = dir;
+    for part in sub.split('/').filter(|p| !p.is_empty()) {
+        let Some(p) = clean_name(part) else {
+            return Err(err(StatusCode::BAD_REQUEST, "invalid folder name"));
+        };
+        // One level at a time, checking each existing step: a symlink on the way could
+        // lead outside the shared folder, and nothing may be created out there. `dir` is
+        // canonical and `p` a single plain name (clean_name rejects `.` and `..`).
+        let next = dir.join(p);
+        if let Err(e) = tokio::fs::create_dir(&next).await {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("cannot create the folder: {e}"),
+                ));
+            }
+        }
+        match tokio::fs::canonicalize(&next).await {
+            Ok(c) if c.starts_with(&f.root) && c.is_dir() => dir = c,
+            Ok(c) if c.starts_with(&f.root) => {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    "a file is in the way of the folder",
+                ))
+            }
+            _ => return Err(err(StatusCode::FORBIDDEN, "outside the shared folder")),
+        }
+    }
+    Ok((dir, name.to_string()))
+}
+
 static UPLOADS: AtomicU64 = AtomicU64::new(0);
 
 pub async fn upload(
@@ -534,54 +593,11 @@ pub async fn upload(
     if !headers.contains_key(UPLOAD_HEADER) {
         return err(StatusCode::FORBIDDEN, "missing upload header");
     }
-    let Some(name) = q.get("name").and_then(|n| clean_name(n)) else {
-        return err(StatusCode::BAD_REQUEST, "invalid file name");
-    };
-    let rel = q
-        .get("path")
-        .cloned()
-        .unwrap_or_else(|| f.default_dir.clone());
-    let dir = match f.resolve(&rel, rel != f.default_dir) {
+    let (dir, name) = match destination(&f, &q).await {
         Ok(d) => d,
         Err(e) => return e,
     };
-    if rel == f.default_dir && tokio::fs::create_dir_all(&dir).await.is_err() {
-        return err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "cannot create the upload folder",
-        );
-    }
-    if !dir.is_dir() {
-        return err(StatusCode::NOT_FOUND, "not a folder");
-    }
-    // Folder uploads: `sub` is the file's folder inside the upload ("Photos/2024"),
-    // created as needed. Folders that already exist are merged into.
-    let sub = q.get("sub").map(String::as_str).unwrap_or("");
-    let mut dir = dir;
-    for part in sub.split('/').filter(|p| !p.is_empty()) {
-        let Some(p) = clean_name(part) else {
-            return err(StatusCode::BAD_REQUEST, "invalid folder name");
-        };
-        // One level at a time, checking each existing step: a symlink on the way could
-        // lead outside the shared folder, and nothing may be created out there. `dir` is
-        // canonical and `p` a single plain name (clean_name rejects `.` and `..`).
-        let next = dir.join(p);
-        if let Err(e) = tokio::fs::create_dir(&next).await {
-            if e.kind() != std::io::ErrorKind::AlreadyExists {
-                return err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &format!("cannot create the folder: {e}"),
-                );
-            }
-        }
-        match tokio::fs::canonicalize(&next).await {
-            Ok(c) if c.starts_with(&f.root) && c.is_dir() => dir = c,
-            Ok(c) if c.starts_with(&f.root) => {
-                return err(StatusCode::CONFLICT, "a file is in the way of the folder")
-            }
-            _ => return err(StatusCode::FORBIDDEN, "outside the shared folder"),
-        }
-    }
+    let name = name.as_str();
     if let Some(id) = q.get("id") {
         if !upload_id(id) {
             return err(StatusCode::BAD_REQUEST, "invalid upload");
@@ -632,7 +648,7 @@ pub async fn upload(
     }
 }
 
-fn limit(max: u64) -> u64 {
+pub(crate) fn limit(max: u64) -> u64 {
     if max > 0 {
         max
     } else {
@@ -685,7 +701,7 @@ async fn receive(
 
 /// Gives a complete upload its name; returns the reply.
 #[allow(clippy::result_large_err)]
-async fn finish(
+pub(crate) async fn finish(
     f: &Files,
     headers: &HeaderMap,
     out: tokio::fs::File,
@@ -842,10 +858,11 @@ pub async fn cancel_upload(
     let piece = f.chunked.get(&id);
     let _lock = piece.take().await;
     let _ = tokio::fs::remove_file(part_path(&dir, &id)).await;
+    let _ = tokio::fs::remove_file(crate::lanes::map_path(&dir, &id)).await;
     json("{}".into())
 }
 
-fn upload_id(id: &str) -> bool {
+pub(crate) fn upload_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

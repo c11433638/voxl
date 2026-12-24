@@ -7,6 +7,7 @@ import { EDGE } from './touch';
 import type { Keyboard } from './keyboard';
 import { notice } from './notice';
 import { prefs, savePrefs, SPEEDS } from './prefs';
+import { canPush, type Push } from './push';
 import type { createResize } from './resize';
 import type { Session } from './session';
 
@@ -77,7 +78,8 @@ export function setupSettings(
 	app: App,
 	keyboard: Keyboard,
 	session: Session,
-	resize: ReturnType<typeof createResize>
+	resize: ReturnType<typeof createResize>,
+	push: Push
 ) {
 	const btn = document.createElement('button');
 	btn.type = 'button';
@@ -102,6 +104,7 @@ export function setupSettings(
 		box.checked = on;
 		box.addEventListener('change', () => change(box.checked));
 		row(text, box);
+		return box;
 	};
 	const action = (text: string, run: () => unknown) => {
 		const b = document.createElement('button');
@@ -151,6 +154,21 @@ export function setupSettings(
 		savePrefs({ eco });
 		app.send(cmd.eco(eco));
 	});
+
+	const pushBox = check('把桌面通知发到本机', push.isOn(), async (on) => {
+		pushBox.disabled = true;
+		try {
+			if (on) pushBox.checked = await push.turnOn();
+			else await push.turnOff();
+		} finally {
+			pushBox.disabled = false;
+		}
+	});
+	/** From each hello: whether the server has notifications. */
+	function setPush(on: boolean) {
+		pushBox.parentElement!.hidden = !on || !canPush;
+	}
+	setPush(false);
 
 	const shared = document.createElement('details');
 	shared.hidden = true;
@@ -211,6 +229,7 @@ export function setupSettings(
 	}
 	action(touch ? '断开连接' : '断开连接 Ctrl+Alt+Shift+D', session.disconnect);
 	action('忘记浏览器登录', async () => {
+		if (push.isOn()) await push.turnOff();
 		if (!(await session.forget())) notice('没能退出登录,请检查网络后重试。');
 	});
 
@@ -235,5 +254,5 @@ export function setupSettings(
 		panel.hidden = true;
 		return was;
 	};
-	return { setSize, setTuning, close };
+	return { setSize, setTuning, setPush, close };
 }

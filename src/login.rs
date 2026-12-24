@@ -26,6 +26,7 @@ const PUBLIC: &[&str] = &[
     "/worker.js",
     "/audio.js",
     "/mic.js",
+    "/sw.js",
     "/favicon.ico",
     "/manifest.webmanifest",
     "/icon-180.png",
@@ -91,6 +92,12 @@ impl Login {
 
     pub fn password(&self) -> &str {
         &self.password
+    }
+
+    /// Stands for the user name and password, without giving them away.
+    pub fn fingerprint(&self) -> String {
+        let tag = hmac::sign(&self.session_key(), b"fingerprint");
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(tag)
     }
 
     /// Whether a request to `uri` with these headers may go through, wrong guesses aside.

@@ -1,6 +1,9 @@
 // Uploading a file in pieces: proxies limit the size of a request (Cloudflare to 100 MB).
 // When the connection breaks, the server says how much arrived and the upload goes on from
-// there, also when the same file is uploaded again later, even after a reload.
+// there, also when the same file is uploaded again later, even after a reload. All but
+// small files go over several connections at once (lanes.ts), where those get through.
+import { LaneRefused, sendOverLanes } from './lanes';
+import { explain } from './reasons';
 
 // The password from a sign-in link (/?token=...), passed on as the socket gets it.
 const token = new URLSearchParams(location.search).get('token');
@@ -12,11 +15,14 @@ export const CHANGES = { 'X-Voxl-Upload': '1' };
 /** Pieces get smaller after an interruption, as a proxy may hold on to an unfinished one. */
 const PIECE = 8 << 20;
 const MIN_PIECE = 1 << 20;
+/** Opening lanes takes longer than it saves for smaller files. */
+const LANES_FROM = 512 << 10;
 /** A connection on which nothing moves for this long is taken for dead. */
 const STALL_MS = 25000;
 /** Between tries, at most; and how long to go on without anything arriving. */
 const MAX_WAIT_MS = 10000;
 const GIVE_UP_MS = 10 * 60 * 1000;
+const GAVE_UP = '网络一直不通,再传一次同一个文件会从断点继续';
 
 export interface Saved {
 	/** Where the file ended up in the shared folder: its name may have changed. */
@@ -33,33 +39,6 @@ export interface UploadOptions {
 	/** The connection broke with `sent` bytes there; it is being tried again. */
 	waiting?(sent: number): void;
 }
-/** The server's explanations (src/files.rs), which programs get as they are. */
-const REASONS: Record<string, string> = {
-	'invalid path': '路径无效',
-	'outside the shared folder': '不在共享文件夹里',
-	'not found': '找不到这个文件或文件夹',
-	'file transfer is disabled': '文件传输已关闭',
-	'not a folder': '找不到这个文件夹',
-	'downloads are disabled': '下载已关闭',
-	'not a file': '这不是文件',
-	'uploads are disabled': '上传已关闭',
-	'invalid file name': '文件名无效',
-	'invalid folder name': '文件夹名无效',
-	'cannot create the upload folder': '无法创建上传文件夹',
-	'cannot create the folder': '无法创建文件夹',
-	'a file is in the way of the folder': '已有同名文件,无法创建文件夹',
-	'cannot write': '无法写入(磁盘可能已满)',
-	'cannot save': '无法保存',
-	'file is too large': '文件太大',
-	'upload interrupted': '上传中断',
-	'invalid upload': '上传请求无效',
-};
-export function explain(error?: string) {
-	if (!error) return '请稍后再试。';
-	// Some carry the system's own words after a colon.
-	return REASONS[error] ?? REASONS[error.split(': ')[0]] ?? error;
-}
-
 /** An error the server explained, not worth trying again. */
 class Refused extends Error {}
 
@@ -146,6 +125,8 @@ export const randomId = () =>
 /** Uploads that were interrupted, to go on with when the same file comes again. */
 interface Unfinished {
 	id: string;
+	/** Sent over lanes, which the server collects in another way. */
+	lanes?: boolean;
 	sub: string;
 	at: number;
 }
@@ -209,9 +190,13 @@ export async function uploadFile(
 		id: randomId(),
 		sub: o.newSub?.() ?? o.sub ?? '',
 		at: Date.now(),
+		lanes: f.size >= LANES_FROM,
 	};
 	const where: Record<string, string> = { path: o.dir, name: f.name, id: u.id };
 	if (u.sub) where.sub = u.sub;
+
+	/** Whether it is known how much the server has. */
+	let inStep = !before;
 
 	/** What the server has of the file. */
 	async function ask(): Promise<Reply> {
@@ -234,9 +219,53 @@ export async function uploadFile(
 		}
 	}
 
+	/** Null if only plain requests get through to the server. */
+	async function overLanes(): Promise<Saved | null> {
+		const url = new URL(fileUrl('lane', where), location.href);
+		url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+		url.searchParams.set('total', `${f.size}`);
+		if (o.batch) url.searchParams.set('batch', o.batch);
+		const signal = o.signal ?? new AbortController().signal;
+		let sent = 0;
+		let failures = 0;
+		let moved = Date.now();
+		/* eslint-disable no-await-in-loop */
+		for (;;) {
+			if (signal.aborted) throw new Error('已取消');
+			const lanes = sendOverLanes<Saved>(f, url, {
+				signal,
+				progress: (n) => o.progress?.((sent = n)),
+				moved: () => {
+					moved = Date.now();
+					failures = 0;
+				},
+			});
+			try {
+				return await lanes.reply;
+			} catch (e) {
+				if (signal.aborted) continue;
+				if (e instanceof LaneRefused) throw new Refused(e.message);
+				if (!lanes.opened()) {
+					// The network, or something in between that has no WebSockets?
+					const there = await ask().catch((err) => {
+						if (err instanceof Refused) throw err;
+						return null;
+					});
+					if (there && sent === 0) return null;
+				}
+				if (Date.now() - moved > GIVE_UP_MS)
+					throw new Error(GAVE_UP, { cause: e });
+				o.waiting?.(sent);
+				await pause(Math.min(MAX_WAIT_MS, 500 * 2 ** failures++), signal);
+				// As below.
+				if (document.hidden) moved = Date.now();
+			}
+		}
+		/* eslint-enable no-await-in-loop */
+	}
+
 	async function run(): Promise<Saved> {
 		let offset = 0;
-		let inStep = !before;
 		let size = PIECE;
 		let failures = 0;
 		let best = 0;
@@ -276,9 +305,7 @@ export async function uploadFile(
 				if (e instanceof Refused) throw e;
 				// After a broken piece the server may well have more than before.
 				if (!inStep && Date.now() - moved > GIVE_UP_MS)
-					throw new Error('网络一直不通,再传一次同一个文件会从断点继续', {
-						cause: e,
-					});
+					throw new Error(GAVE_UP, { cause: e });
 				inStep = false;
 				size = Math.max(MIN_PIECE, size >> 2);
 				o.waiting?.(offset);
@@ -293,7 +320,17 @@ export async function uploadFile(
 	running.add(key);
 	remember(key, u);
 	try {
-		const saved = await run();
+		let saved = u.lanes ? await overLanes() : null;
+		if (!saved) {
+			if (u.lanes) {
+				void discard({ ...where });
+				inStep = true;
+				u.lanes = false;
+				where.id = u.id = randomId();
+				remember(key, u);
+			}
+			saved = await run();
+		}
 		remember(key, null);
 		return saved;
 	} catch (e) {

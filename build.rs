@@ -102,6 +102,7 @@ fn bundle_web(out: &std::path::Path) {
             "worker=web/src/worker.ts",
             "audio=web/src/worklets/audio.ts",
             "mic=web/src/worklets/mic.ts",
+            "sw=web/src/sw.ts",
             "--bundle",
             "--format=iife",
             "--target=es2022",

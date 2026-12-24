@@ -6,9 +6,10 @@
 //! A writer thread feeds the FIFO a 20 ms frame on its own clock: the user's audio
 //! when there is some, silence otherwise, so apps recording the microphone never
 //! stall. A pipe source plays whatever arrives, so this clock (not PulseAudio's timer,
-//! which runs slow at low latency on some VMs) sets the pace. Audio waits in a short
-//! jitter queue that drops its oldest samples past MAX_QUEUED, so bursts after a
-//! network stall or clock drift never become growing delay.
+//! which runs slow at low latency on some VMs) sets the pace. Audio waits in a jitter
+//! queue, as connections deliver unevenly. When it runs dry it holds back more from then
+//! on, by as long as it was dry, and slowly less again. What is queued beyond that, after
+//! a stall or as clocks drift, is made up for by leaving out silence.
 
 use crate::hub::{Hub, Out};
 use bytes::Bytes;
@@ -43,28 +44,77 @@ extern "C" {
 pub const RATE: i32 = 48000;
 /// 20 ms, the pace at which the sink takes audio.
 pub const FRAME: usize = 960;
-/// Start playing once 40 ms is buffered, absorbing network jitter.
-const PREFILL: usize = 2 * FRAME;
-/// At most 120 ms of audio waits to be played.
-const MAX_QUEUED: usize = 6 * FRAME;
+/// Start playing once 160 ms is buffered; up to a second on connections that need it.
+const PREFILL: usize = 8 * FRAME;
+const MAX_PREFILL: usize = 50 * FRAME;
+/// How much more than that may wait, at most, even if there is no silence to leave out.
+const SLACK: usize = 50 * FRAME;
+/// Held back on top of how long it was dry, in frames: the next stall may be longer.
+const MARGIN: usize = 4;
+/// After this many frames without running dry (10 s), one frame less is held back.
+const CALM: usize = 500;
+/// Samples below this are as good as silence.
+const QUIET: u16 = 250;
 
-#[derive(Default)]
 pub struct Queue {
     samples: VecDeque<i16>,
     playing: bool,
     dropped: usize,
     /// Times the jitter queue ran dry mid-stream (each one is an audible gap).
     underruns: usize,
+    prefill: usize,
+    /// Frames played since it last ran dry, or silent ones since then.
+    calm: usize,
+    dry: usize,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Queue {
+            samples: VecDeque::new(),
+            playing: false,
+            dropped: 0,
+            underruns: 0,
+            prefill: PREFILL,
+            calm: 0,
+            dry: 0,
+        }
+    }
+}
+
+impl Queue {
+    fn push(&mut self, samples: &[i16]) {
+        if self.dry > 0 {
+            self.prefill = (self.prefill + (self.dry + MARGIN) * FRAME).min(MAX_PREFILL);
+            self.dry = 0;
+        }
+        self.samples.extend(samples);
+        if self.samples.len() > self.prefill + SLACK {
+            // All at once: one skip is heard less than one in every packet.
+            let over = self.samples.len() - self.prefill;
+            self.samples.drain(..over);
+            self.dropped += over;
+        }
+    }
 }
 
 /// The next 20 ms to play: queued audio once the jitter buffer has filled, else silence.
 pub fn next_frame(queue: &Mutex<Queue>, frame: &mut [i16]) {
     let mut q = queue.lock();
-    if !q.playing && q.samples.len() >= PREFILL {
+    if !q.playing && q.samples.len() >= q.prefill {
         q.playing = true;
     }
     frame.fill(0);
     if q.playing {
+        let excess = q.samples.len().saturating_sub(q.prefill + FRAME) / FRAME;
+        for _ in 0..excess {
+            let quiet = |s: &i16| s.unsigned_abs() < QUIET;
+            // Two frames, so that the pauses between words stay.
+            if !q.samples.iter().take(2 * FRAME).all(quiet) {
+                break;
+            }
+            q.samples.drain(..FRAME);
+        }
         let n = q.samples.len().min(frame.len());
         for (d, s) in frame.iter_mut().zip(q.samples.drain(..n)) {
             *d = s;
@@ -72,7 +122,16 @@ pub fn next_frame(queue: &Mutex<Queue>, frame: &mut [i16]) {
         if n < frame.len() {
             q.playing = false; // ran dry: refill the jitter buffer first
             q.underruns += 1;
+            q.calm = 0;
+            q.dry = 1;
+        } else {
+            q.calm += 1;
+            if q.calm % CALM == 0 {
+                q.prefill = (q.prefill - FRAME).max(PREFILL);
+            }
         }
+    } else if q.dry > 0 {
+        q.dry += 1;
     }
 }
 
@@ -166,24 +225,19 @@ pub fn spawn(sink: String, hub: Arc<Hub>) -> mpsc::Sender<MicMsg> {
             }
             let mut owner: Option<u64> = None;
             let mut since = Instant::now();
+            let mut format = "nothing";
+            // The last sample of PCM.
+            let mut before = 0i32;
             let mut pcm = vec![0i16; 5760];
             let tell = |id: u64, on: bool| {
                 if let Some(c) = hub.clients.lock().iter().find(|c| c.id == id) {
                     c.send(Out::Text(format!("{{\"t\":\"mic\",\"on\":{on}}}")));
                 }
             };
-            let push = |samples: &[i16]| {
-                let mut q = queue.lock();
-                q.samples.extend(samples);
-                let over = q.samples.len().saturating_sub(MAX_QUEUED);
-                if over > 0 {
-                    q.samples.drain(..over);
-                    q.dropped += over;
-                }
-            };
+            let push = |samples: &[i16]| queue.lock().push(samples);
             let reset = || {
                 let mut q = queue.lock();
-                let stats = (q.dropped, q.underruns);
+                let stats = (q.dropped, q.underruns, q.prefill);
                 *q = Queue::default();
                 stats
             };
@@ -202,20 +256,28 @@ pub fn spawn(sink: String, hub: Arc<Hub>) -> mpsc::Sender<MicMsg> {
                     MicMsg::Opus(id, b) if owner == Some(id) => {
                         let n = unsafe { opus_decode(dec, b.as_ptr(), b.len() as i32, pcm.as_mut_ptr(), pcm.len() as c_int, 0) };
                         if n > 0 {
+                            format = "Opus";
                             push(&pcm[..n as usize]);
                         }
                     }
                     MicMsg::Pcm(id, b) if owner == Some(id) => {
-                        let n = (b.len() / 2).min(pcm.len());
-                        for (i, d) in pcm[..n].iter_mut().enumerate() {
-                            *d = i16::from_le_bytes([b[2 * i], b[2 * i + 1]]);
+                        format = "PCM";
+                        // Three for one, on a line from the sample before.
+                        let n = (b.len() / 2).min(pcm.len() / 3) * 3;
+                        for (d, s) in pcm[..n].chunks_exact_mut(3).zip(b.chunks_exact(2)) {
+                            let s = i32::from(i16::from_le_bytes([s[0], s[1]]));
+                            for (i, d) in (1..).zip(d) {
+                                *d = (before + (s - before) * i / 3) as i16;
+                            }
+                            before = s;
                         }
                         push(&pcm[..n]);
                     }
                     MicMsg::Stop(id) if owner == Some(id) => {
                         owner = None;
-                        let (dropped, underruns) = reset();
-                        log::info!("microphone off (client {id}, {:.1} s, {} ms dropped, {underruns} underruns)", since.elapsed().as_secs_f64(), dropped * 1000 / RATE as usize);
+                        let (dropped, underruns, prefill) = reset();
+                        let ms = |samples: usize| samples * 1000 / RATE as usize;
+                        log::info!("microphone off (client {id}, {:.1} s of {format}, {} ms dropped, {underruns} underruns, buffer {} ms)", since.elapsed().as_secs_f64(), ms(dropped), ms(prefill));
                     }
                     _ => {}
                 }
@@ -223,4 +285,65 @@ pub fn spawn(sink: String, hub: Arc<Hub>) -> mpsc::Sender<MicMsg> {
         })
         .unwrap();
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays sound that stops arriving for `len` frames every 5 s, then comes at once.
+    fn stalls(len: usize, rounds: usize) -> Queue {
+        let queue = Mutex::new(Queue::default());
+        let mut frame = [0i16; FRAME];
+        for tick in 0..250 * rounds {
+            let burst = match tick % 250 {
+                t if t < 250 - len => 1,
+                249 => len,
+                _ => 0,
+            };
+            if burst > 0 {
+                queue.lock().push(&vec![1000; burst * FRAME]);
+            }
+            next_frame(&queue, &mut frame);
+        }
+        queue.into_inner()
+    }
+
+    #[test]
+    fn steady_audio_stays_close() {
+        let q = Mutex::new(Queue::default());
+        for _ in 0..500 {
+            q.lock().push(&[1; FRAME]);
+            next_frame(&q, &mut [0; FRAME]);
+        }
+        let q = q.into_inner();
+        assert_eq!((q.underruns, q.dropped, q.prefill), (0, 0, PREFILL));
+    }
+
+    #[test]
+    fn learns_what_a_stalling_connection_needs() {
+        let (short, long) = (stalls(40, 5), stalls(40, 20));
+        assert!((1..=2).contains(&short.underruns), "{}", short.underruns);
+        assert_eq!((long.underruns, long.dropped), (short.underruns, 0));
+    }
+
+    #[test]
+    fn leaves_out_silence_to_catch_up() {
+        let q = Mutex::new(Queue::default());
+        q.lock().push(&[1000; 20 * FRAME]);
+        q.lock().push(&[0; 20 * FRAME]);
+        for _ in 0..22 {
+            q.lock().push(&[0; FRAME]);
+            next_frame(&q, &mut [0; FRAME]);
+        }
+        let q = q.into_inner();
+        assert!(q.dropped == 0 && q.samples.len() <= PREFILL + 2 * FRAME);
+    }
+
+    #[test]
+    fn delay_is_bounded() {
+        let mut q = Queue::default();
+        q.push(&vec![1; RATE as usize * 5]);
+        assert_eq!(q.samples.len(), PREFILL);
+    }
 }

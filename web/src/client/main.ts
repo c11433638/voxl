@@ -12,6 +12,7 @@ import { createCursor } from './cursor';
 import { createFiles } from './files';
 import { setupKeyboard } from './keyboard';
 import { createMic } from './mic';
+import { createPush } from './push';
 import { setupPointer } from './pointer';
 import { offerFiles } from './notice';
 import { setPasteDir } from './paste';
@@ -115,11 +116,12 @@ function main() {
 	const keyboard = setupKeyboard(app, clipboard, onInteract);
 	const session = createSession(app);
 	const resize = createResize(app);
-	const settings = setupSettings(app, keyboard, session, resize);
+	const push = createPush();
+	const settings = setupSettings(app, keyboard, session, resize, push);
 	const hideKeyboard = setupSoftKeys(app, keyboard, pointer.depth);
 	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
 	const files = createFiles(app);
-	const mic = createMic(app);
+	const mic = createMic(app, () => void audio.start());
 	const autoKeyboard = setupAutoKeyboard(app);
 	const back = setupBack(app, [settings.close, hideKeyboard, files.close]);
 
@@ -170,6 +172,8 @@ function main() {
 				mic.setup(!!m.mic && !app.readOnly);
 				updateDisplays(m.displays);
 				resize.setup(m.resize);
+				push.setup(m.push);
+				settings.setPush(!!m.push);
 				settings.setSize(m.w, m.h);
 				settings.setTuning(app.readOnly ? undefined : m.tuning, m.audio);
 				statusEl.style.display = 'none';
@@ -177,7 +181,7 @@ function main() {
 			case 'status':
 				if (m.s === 'closed') {
 					app.desk.w = 0;
-					mic.stop();
+					mic.closed();
 					resize.closed();
 					void session.checkLogin();
 					statusEl.style.display = '';

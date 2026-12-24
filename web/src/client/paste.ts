@@ -5,6 +5,9 @@ import { CHANGES, fileUrl, randomId, uploadFile } from './transfer';
 
 /** Files up to this size together are recognized when pasted again. */
 const MAX_HASHED = 64 << 20;
+/** Small files don't fill the connection, so several of them go at the same time. */
+const SMALL = 512 << 10;
+const AT_ONCE = 6;
 let last: { key: string; paths: string[] } | null = null;
 /** The folder uploads go to, from the server's hello; null while uploads are off. */
 let dir: string | null = null;
@@ -76,29 +79,40 @@ export async function sendFiles(files: File[]): Promise<boolean> {
 		if (key && last?.key === key && (await offer(last.paths))) return true;
 		const total = files.reduce((n, f) => n + f.size, 0);
 		const paths: string[] = [];
-		let before = 0;
+		const sent = files.map(() => 0);
 		// The server clears this folder by itself. Two files in one paste can have the same
 		// name; the server numbers those.
 		const sub = `.voxl-clipboard/${randomId()}`;
 		const what = `${files.length} 个文件`;
-		const pct = (sent: number) =>
-			`${Math.floor(((before + sent) / Math.max(1, total)) * 100)}%`;
+		const pct = () =>
+			`${Math.floor((sent.reduce((n, s) => n + s, 0) / Math.max(1, total)) * 100)}%`;
 		show(`正在上传 ${what}…`);
-		// One after the other: they share one connection's bandwidth anyway.
-		for (const f of files) {
-			// eslint-disable-next-line no-await-in-loop
-			const saved = await uploadFile(f, {
+		const send = async (i: number) => {
+			const saved = await uploadFile(files[i], {
 				dir: into,
 				newSub: () => sub,
 				signal: stop.signal,
-				progress: (sent) => {
-					if (!stop.signal.aborted) show(`正在上传 ${what}… ${pct(sent)}`);
+				progress: (n) => {
+					sent[i] = n;
+					if (!stop.signal.aborted) show(`正在上传 ${what}… ${pct()}`);
 				},
-				waiting: (sent) => show(`网络中断,正在重连… 已传 ${pct(sent)}`),
+				waiting: () => show(`网络中断,正在重连… 已传 ${pct()}`),
 			});
-			paths.push(saved.path);
-			before += f.size;
-		}
+			paths[i] = saved.path;
+			sent[i] = files[i].size;
+		};
+		const all = files.map((_, i) => i);
+		const small = all.filter((i) => files[i].size < SMALL);
+		const worker = async () => {
+			for (let i = small.shift(); i !== undefined; i = small.shift())
+				// eslint-disable-next-line no-await-in-loop
+				await send(i);
+		};
+		await Promise.all(Array.from({ length: AT_ONCE }, worker));
+		// Large ones use several connections each.
+		for (const i of all.filter((n) => files[n].size >= SMALL))
+			// eslint-disable-next-line no-await-in-loop
+			await send(i);
 		if (stop.signal.aborted) return false;
 		if (!(await offer(paths))) throw new Error('文件没能放进远端剪贴板');
 		last = key ? { key, paths } : null;

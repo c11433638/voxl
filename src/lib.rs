@@ -25,6 +25,7 @@ mod help;
 mod hub;
 #[cfg(target_os = "linux")]
 mod input;
+mod lanes;
 mod login;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -32,6 +33,8 @@ mod mic;
 mod mp4;
 #[cfg(target_os = "linux")]
 mod phone;
+#[cfg(target_os = "linux")]
+mod push;
 mod record;
 #[cfg(target_os = "linux")]
 mod screen;
@@ -410,6 +413,18 @@ async fn serve(a: HashMap<String, String>) {
     let login =
         login::Login::from_args(&a).map(|(l, generated)| (std::sync::Arc::new(l), generated));
     let mut app = server::router(state);
+    // The desktop's notifications on phones (see push.rs).
+    #[cfg(target_os = "linux")]
+    {
+        let who = login.as_ref().map(|(l, _)| l.fingerprint());
+        if let Some(p) = push::Push::load(who.unwrap_or_default()) {
+            hub.hello_extra
+                .lock()
+                .insert("push".into(), p.public_key().into());
+            push::spawn(p.clone(), hub.clone());
+            app = app.merge(push::router(p));
+        }
+    }
     if let Some((l, _)) = &login {
         app = app.layer(axum::middleware::from_fn_with_state(
             l.clone(),

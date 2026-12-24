@@ -78,6 +78,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 	"tls12",
 	"ring",
 ] }
+# Certificates of the push services (src/push.rs).
+webpki-roots = "1"
 rcgen = { version = "0.13", default-features = false, features = [
 	"crypto",
 	"pem",

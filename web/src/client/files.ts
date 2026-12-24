@@ -4,7 +4,8 @@
 import type { FilesConfig } from '../protocol';
 import type { App } from './app';
 import { el } from './app';
-import { CHANGES, explain, fileUrl, uploadFile } from './transfer';
+import { explain } from './reasons';
+import { CHANGES, fileUrl, uploadFile } from './transfer';
 
 interface Entry {
 	name: string;

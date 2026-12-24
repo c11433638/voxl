@@ -17,7 +17,7 @@ export const Bin = {
 	ClipImageUp: 0x11,
 	/** Client: microphone Opus packet. */
 	MicOpus: 0x12,
-	/** Client: microphone PCM (s16le mono 48 kHz). */
+	/** Client: microphone PCM (s16le mono 16 kHz). */
 	MicPcm: 0x13,
 } as const;
 
@@ -48,6 +48,8 @@ export interface Hello {
 	 * only phones resize the desktop. */
 	resize?: { scale: number; phone?: boolean };
 	tuning?: Tuning;
+	/** The server's key for push notifications, if it has them. */
+	push?: string;
 	/** macOS: one shared display, selected by its CoreGraphics ID. */
 	displays?: { selected: number; available: { id: number; name: string }[] };
 }
