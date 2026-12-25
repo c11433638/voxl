@@ -155,6 +155,8 @@ export interface StripeFrame {
 export interface Stats {
 	t: 'stats';
 	fps: number;
+	/** Sound packets a second; none while the desktop is silent. */
+	sound: number;
 	kbps: number;
 	decodeMs: number;
 	pipeMs: number;

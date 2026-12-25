@@ -8,6 +8,8 @@ mod access;
 #[cfg(all(target_os = "linux", feature = "pulseaudio"))]
 mod audio;
 #[cfg(target_os = "linux")]
+mod away;
+#[cfg(target_os = "linux")]
 mod capture;
 mod convert;
 #[cfg(target_os = "linux")]
@@ -24,6 +26,7 @@ mod guesses;
 mod help;
 mod hub;
 #[cfg(target_os = "linux")]
+mod icon;
 mod input;
 mod lanes;
 mod login;
@@ -35,6 +38,8 @@ mod mp4;
 mod phone;
 #[cfg(target_os = "linux")]
 mod push;
+#[cfg(target_os = "linux")]
+mod raise;
 mod record;
 #[cfg(target_os = "linux")]
 mod screen;
@@ -368,18 +373,21 @@ async fn serve(a: HashMap<String, String>) {
             );
         }
     }
-    // --favicon: the tab's icon (default: voxl's own).
-    let (favicon, favicon_type) = server::favicon(a.get("favicon").map(|s| s.as_str()))
-        .unwrap_or_else(|e| {
-            log::error!("{e}");
-            std::process::exit(1);
-        });
+    // --favicon: the tab's icon (default: voxl's own), unless one was chosen in the settings.
+    let favicon = server::favicon(a.get("favicon").map(|s| s.as_str())).unwrap_or_else(|e| {
+        log::error!("{e}");
+        std::process::exit(1);
+    });
     // --title: the browser tab's title, and the app's name once installed.
     let title = a
         .get("title")
         .map_or("Voxl Computer Stream", |t| t.as_str());
     #[cfg(target_os = "linux")]
     let phone_display = display.clone();
+    #[cfg(target_os = "linux")]
+    let push_display = display.clone();
+    #[cfg(target_os = "linux")]
+    let away_display = display.clone();
     let state = server::AppState {
         hub: hub.clone(),
         audio: audio_on,
@@ -398,9 +406,7 @@ async fn serve(a: HashMap<String, String>) {
             std::time::Duration::from_secs_f64(range_max(a.get("max-record-seconds"), 300.0)),
         ),
         index: server::index_html(title),
-        favicon,
-        favicon_type,
-        manifest: server::manifest(title),
+        icons: std::sync::Arc::new(icon::Icons::load(read_only, title, favicon)),
     };
     // --allowed-hosts and --allowed-origins: the host names and other sites voxl answers
     // besides IP addresses, localhost and its own page (see access.rs).
@@ -417,11 +423,12 @@ async fn serve(a: HashMap<String, String>) {
     #[cfg(target_os = "linux")]
     {
         let who = login.as_ref().map(|(l, _)| l.fingerprint());
-        if let Some(p) = push::Push::load(who.unwrap_or_default()) {
+        if let Some(p) = push::Push::load(who.unwrap_or_default(), push_display) {
             hub.hello_extra
                 .lock()
                 .insert("push".into(), p.public_key().into());
-            push::spawn(p.clone(), hub.clone());
+            push::spawn(p.clone());
+            away::spawn(p.clone(), hub.clone(), away_display);
             app = app.merge(push::router(p));
         }
     }

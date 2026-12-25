@@ -4,6 +4,8 @@ interface Note {
 	title: string;
 	body: string;
 	tag: string;
+	/** The program it came from, if known. */
+	from?: unknown;
 }
 // The page's types and a worker's can't be loaded together.
 interface PushEvent extends Event {
@@ -37,6 +39,7 @@ sw.addEventListener('push', (e: PushEvent) => {
 	const options: NotificationOptions = {
 		body: note.body,
 		icon: 'icon-192.png',
+		data: note.from,
 	};
 	if (note.tag) options.tag = note.tag;
 	// Phones take the permission away if a push shows nothing.
@@ -53,5 +56,14 @@ async function open() {
 }
 sw.addEventListener('notificationclick', (e: ClickEvent) => {
 	e.notification.close();
-	e.waitUntil(open());
+	const from: unknown = e.notification.data;
+	// The server brings the program's window to the front, whatever becomes of the page.
+	const raise = from
+		? fetch('push/open', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ from }),
+			}).catch(() => {})
+		: null;
+	e.waitUntil(Promise.all([open(), raise]));
 });

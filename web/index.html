@@ -968,7 +968,7 @@
 				position: fixed;
 				left: 16px;
 				bottom: max(16px, env(safe-area-inset-bottom, 0px));
-				z-index: 7;
+				z-index: 10;
 				display: grid;
 				gap: 8px;
 				max-width: min(24rem, calc(100vw - 32px));
@@ -979,6 +979,39 @@
 			}
 			.notice a {
 				color: #9ecbff;
+			}
+			#icon-edit {
+				position: fixed;
+				inset: 0;
+				z-index: 9;
+				display: grid;
+				place-content: center;
+				justify-items: center;
+				gap: 14px;
+				background: rgb(20 24 31 / 0.95);
+				color: #fff;
+				font: 16px/1.5 var(--font);
+			}
+			#icon-edit canvas {
+				/* About the shape phones cut icons to. */
+				border-radius: 22.5%;
+				cursor: grab;
+				touch-action: none;
+			}
+			#icon-edit label,
+			#icon-edit div {
+				display: flex;
+				align-items: center;
+				gap: 12px;
+			}
+			#icon-edit button {
+				padding: 8px 24px;
+				border: 1px solid #57708c;
+				border-radius: 6px;
+				background: transparent;
+				color: inherit;
+				font: inherit;
+				cursor: pointer;
 			}
 			#paused {
 				position: fixed;

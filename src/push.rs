@@ -2,9 +2,9 @@
 //! web pushes, which arrive on a phone (as an app on its home screen) with the page closed.
 //! The desktop's notifications are read off its D-Bus session bus. Each is encrypted for
 //! its browser (RFC 8291), so the push service in between only sees that there is one.
-//! While someone is looking at the desktop, where it shows anyway, nothing is sent.
+//! Tapped, it brings the program's window to the front (raise.rs).
 
-use crate::hub::Hub;
+use crate::raise::Program;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -17,7 +17,7 @@ use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use ring::{aead, agreement, hmac, rand};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -33,8 +33,8 @@ const REPEAT: Duration = Duration::from_secs(3);
 const PER_MINUTE: usize = 20;
 /// How long the push service keeps a notification for a phone it can't reach.
 const TTL_SECONDS: u32 = 24 * 3600;
-/// A viewer whose pictures went unanswered for this long isn't looking.
-const GONE_MS: u128 = 10_000;
+/// Programs remembered for when their notification is tapped.
+const MAX_PROGRAMS: usize = 100;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Keys {
@@ -64,6 +64,10 @@ pub struct Push {
     saved: Mutex<Saved>,
     file: Option<PathBuf>,
     tls: tokio_rustls::TlsConnector,
+    display: Option<String>,
+    /// Who sent the last notifications, by `Note::from`.
+    programs: Mutex<VecDeque<(u64, Program)>>,
+    next: AtomicU64,
 }
 
 #[derive(Debug, PartialEq, Clone, serde::Serialize)]
@@ -72,21 +76,32 @@ struct Note {
     body: String,
     /// A notification with the same tag takes the earlier one's place.
     tag: String,
+    /// Tells the server which program to show when it is tapped; 0 for none.
+    from: u64,
+}
+
+/// A notification as it came in.
+#[derive(Debug, PartialEq)]
+struct Incoming {
+    note: Note,
+    sender: String,
+    /// Names of the program, in lower case.
+    names: Vec<String>,
 }
 
 impl Push {
     /// `login` stands for the password (see `Saved`).
-    pub fn load(login: String) -> Option<Arc<Self>> {
+    pub fn load(login: String, display: Option<String>) -> Option<Arc<Self>> {
         let dir = std::env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")));
-        Self::open(login, dir.map(|d| d.join("voxl/push.json")))
+        Self::open(login, dir.map(|d| d.join("voxl/push.json")), display)
             .inspect_err(|e| log::warn!("notifications are off: {e}"))
             .ok()
             .map(Arc::new)
     }
 
-    fn open(login: String, file: Option<PathBuf>) -> Result<Self, String> {
+    fn open(login: String, file: Option<PathBuf>, display: Option<String>) -> Result<Self, String> {
         let rng = rand::SystemRandom::new();
         let read = file.as_ref().and_then(|f| std::fs::read(f).ok());
         let mut saved: Saved = read
@@ -125,6 +140,14 @@ impl Push {
             saved: Mutex::new(saved),
             file,
             tls: Arc::new(tls).into(),
+            display,
+            programs: Default::default(),
+            // Not from 1 again after a restart: old notifications can still be tapped.
+            next: AtomicU64::new(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(1, |d| d.as_millis() as u64),
+            ),
         };
         push.save(&push.saved.lock());
         Ok(push)
@@ -151,6 +174,11 @@ impl Push {
         }
     }
 
+    /// Whether any browser asked for notifications.
+    pub fn wanted(&self) -> bool {
+        !self.saved.lock().subscriptions.is_empty()
+    }
+
     /// What browsers need to subscribe.
     pub fn public_key(&self) -> String {
         B64.encode(self.key.public_key())
@@ -169,6 +197,28 @@ impl Push {
         let mut saved = self.saved.lock();
         saved.subscriptions.retain(|o| o.endpoint != endpoint);
         self.save(&saved);
+    }
+
+    /// Remembers a program; the number stands for it in `Note::from`.
+    fn remember(&self, program: Program) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut programs = self.programs.lock();
+        programs.push_back((id, program));
+        while programs.len() > MAX_PROGRAMS {
+            programs.pop_front();
+        }
+        id
+    }
+
+    /// Finds out who sent a notification, and passes it on.
+    async fn forward(&self, i: Incoming) {
+        let pid = process_of(&i.sender).await;
+        let program = Program {
+            pids: pid.map(crate::raise::with_parents).unwrap_or_default(),
+            names: i.names,
+        };
+        let from = self.remember(program);
+        self.send_all(&Note { from, ..i.note }).await;
     }
 
     async fn send_all(&self, note: &Note) {
@@ -344,7 +394,7 @@ fn cut(s: &str, max: usize) -> String {
 }
 
 /// The notification in a line of `busctl monitor`, if there is one worth passing on.
-fn parse(line: &str) -> Option<Note> {
+fn parse(line: &str) -> Option<Incoming> {
     let m: serde_json::Value = serde_json::from_str(line).ok()?;
     if m["member"] != "Notify" {
         return None;
@@ -368,10 +418,24 @@ fn parse(line: &str) -> Option<Note> {
         Some(id) if id > 0 => format!("{app}-{id}"),
         _ => String::new(),
     };
-    Some(Note {
-        title: cut(title, MAX_TITLE),
-        body: cut(&body, MAX_BODY),
-        tag,
+    let entry = hints.and_then(|h| h["desktop-entry"]["data"].as_str());
+    let mut names = Vec::new();
+    for name in [entry.unwrap_or(""), app] {
+        // Both "org.gnome.Evolution" and "evolution"; snaps: "chromium_chromium".
+        let last = name.rsplit(['.', '_']).next().unwrap_or("");
+        names.extend([name, last].map(str::to_lowercase));
+    }
+    names.retain(|n| !n.is_empty());
+    names.dedup();
+    Some(Incoming {
+        note: Note {
+            title: cut(title, MAX_TITLE),
+            body: cut(&body, MAX_BODY),
+            tag,
+            from: 0,
+        },
+        sender: m["sender"].as_str().unwrap_or("").to_string(),
+        names,
     })
 }
 
@@ -398,22 +462,29 @@ impl Filter {
     }
 }
 
-/// Someone has the desktop in front of them.
-fn watched(hub: &Hub) -> bool {
-    let clients = hub.clients.lock();
-    clients
-        .iter()
-        .any(|c| c.video.load(Ordering::Relaxed) && c.backlog().1 < GONE_MS)
+/// The process behind a name on the session bus.
+async fn process_of(sender: &str) -> Option<u32> {
+    let bus = "org.freedesktop.DBus";
+    let out = tokio::process::Command::new("busctl")
+        .args(["--user", "call", bus, "/org/freedesktop/DBus", bus])
+        .args(["GetConnectionUnixProcessID", "s", sender])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(5), out).await;
+    // "u 1234"
+    let out = String::from_utf8(out.ok()?.ok()?.stdout).ok()?;
+    out.trim().strip_prefix("u ")?.parse().ok()
 }
 
 /// Reads the desktop's notifications for as long as the server runs.
-pub fn spawn(push: Arc<Push>, hub: Arc<Hub>) {
+pub fn spawn(push: Arc<Push>) {
     tokio::spawn(async move {
         let mut filter = Filter::default();
         let mut wait = 5;
         loop {
             let began = Instant::now();
-            if let Err(e) = watch(&push, &hub, &mut filter).await {
+            if let Err(e) = watch(&push, &mut filter).await {
                 log::warn!("cannot read the desktop's notifications: {e}");
             }
             // The bus went away, or there is no busctl.
@@ -427,7 +498,7 @@ pub fn spawn(push: Arc<Push>, hub: Arc<Hub>) {
     });
 }
 
-async fn watch(push: &Arc<Push>, hub: &Hub, filter: &mut Filter) -> Result<(), String> {
+async fn watch(push: &Arc<Push>, filter: &mut Filter) -> Result<(), String> {
     let mut child = tokio::process::Command::new("busctl")
         .args(["--user", "--json=short", "monitor"])
         .arg("--match=type='method_call',interface='org.freedesktop.Notifications',member='Notify'")
@@ -440,14 +511,16 @@ async fn watch(push: &Arc<Push>, hub: &Hub, filter: &mut Filter) -> Result<(), S
     let out = child.stdout.take().ok_or("busctl: no output")?;
     let mut lines = tokio::io::BufReader::new(out).lines();
     while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
-        let Some(note) = parse(&line) else { continue };
-        if push.saved.lock().subscriptions.is_empty() || watched(hub) {
+        let Some(incoming) = parse(&line) else {
+            continue;
+        };
+        if !push.wanted() {
             continue;
         }
-        if filter.passes(&note, Instant::now()) {
+        if filter.passes(&incoming.note, Instant::now()) {
             // On its own: a slow push service must not hold up the next one.
             let push = push.clone();
-            tokio::spawn(async move { push.send_all(&note).await });
+            tokio::spawn(async move { push.forward(incoming).await });
         }
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
@@ -459,6 +532,7 @@ pub fn router(push: Arc<Push>) -> Router {
         .route("/push/subscribe", post(subscribe))
         .route("/push/unsubscribe", post(unsubscribe))
         .route("/push/test", post(test))
+        .route("/push/open", post(open))
         .with_state(push)
 }
 
@@ -481,7 +555,31 @@ async fn unsubscribe(State(p): State<Arc<Push>>, Json(w): Json<Which>) -> Status
     StatusCode::NO_CONTENT
 }
 
-/// Sends one to the browser that asks, even though someone is looking.
+#[derive(serde::Deserialize)]
+struct Tapped {
+    from: u64,
+}
+
+/// A notification was tapped: shows the window it came from.
+async fn open(State(p): State<Arc<Push>>, Json(t): Json<Tapped>) -> StatusCode {
+    let programs = p.programs.lock().clone();
+    let Some((_, program)) = programs.into_iter().find(|(id, _)| *id == t.from) else {
+        return StatusCode::NOT_FOUND;
+    };
+    let display = p.display.clone();
+    let raise = move || crate::raise::raise(display.as_deref(), &program);
+    match tokio::task::spawn_blocking(raise).await {
+        Ok(Ok(true)) => StatusCode::NO_CONTENT,
+        Ok(Ok(false)) => StatusCode::NOT_FOUND,
+        Ok(Err(e)) => {
+            log::warn!("showing a notification's window: {e}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// Sends one to the browser that asks.
 async fn test(State(p): State<Arc<Push>>, Json(w): Json<Which>) -> Response {
     let known = p.saved.lock().subscriptions.clone();
     let Some(s) = known.iter().find(|s| s.endpoint == w.endpoint) else {
@@ -491,6 +589,7 @@ async fn test(State(p): State<Arc<Push>>, Json(w): Json<Which>) -> Response {
         title: "测试通知".into(),
         body: "桌面上的通知会像这样显示。".into(),
         tag: "voxl-test".into(),
+        from: 0,
     };
     match p.send(s, &note).await {
         Ok(200..=299) => StatusCode::NO_CONTENT.into_response(),
@@ -509,7 +608,7 @@ mod tests {
 
     fn line(app: &str, id: u32, summary: &str, body: &str, hints: serde_json::Value) -> String {
         serde_json::json!({
-            "type": "method_call", "member": "Notify",
+            "type": "method_call", "member": "Notify", "sender": ":1.5",
             "payload": {"type": "susssasa{sv}i", "data": [app, id, "", summary, body, [], hints, -1]},
         })
         .to_string()
@@ -519,11 +618,16 @@ mod tests {
     fn reads_notifications() {
         let none = serde_json::json!({});
         let body = "<a href=\"https://a.example/\">a.example</a>\n\nTom &amp; <b>Jerry</b>: 1 < 2";
-        let n = parse(&line("Chromium", 0, "New message", body, none.clone())).unwrap();
+        let entry =
+            serde_json::json!({"desktop-entry": {"type": "s", "data": "chromium_chromium"}});
+        let i = parse(&line("Chromium", 0, "New message", body, entry)).unwrap();
+        assert_eq!(i.sender, ":1.5");
+        assert_eq!(i.names, ["chromium_chromium", "chromium"]);
+        let n = i.note;
         assert_eq!(n.title, "New message");
         assert_eq!(n.body, "a.example\nTom & Jerry: 1 < 2");
         assert_eq!(n.tag, "");
-        let n = parse(&line("app", 7, "", "x", none.clone())).unwrap();
+        let n = parse(&line("app", 7, "", "x", none.clone())).unwrap().note;
         assert_eq!((n.title.as_str(), n.tag.as_str()), ("app", "app-7"));
         assert_eq!(parse(&line("", 0, " ", "", none.clone())), None);
         let volume = serde_json::json!({"synchronous": {"type": "s", "data": "volume"}});
@@ -531,7 +635,7 @@ mod tests {
         assert_eq!(parse("not json"), None);
         // Fits into a push however long it is.
         let long = "长".repeat(5000);
-        let n = parse(&line("app", 0, &long, &long, none)).unwrap();
+        let n = parse(&line("app", 0, &long, &long, none)).unwrap().note;
         assert!(serde_json::to_vec(&n).unwrap().len() < 3500);
     }
 
@@ -541,6 +645,7 @@ mod tests {
             title: n.to_string(),
             body: String::new(),
             tag: String::new(),
+            from: 0,
         };
         let mut f = Filter::default();
         let now = Instant::now();
@@ -555,7 +660,7 @@ mod tests {
     #[test]
     fn remembers_who_subscribed_until_the_password_changes() {
         let file = std::env::temp_dir().join(format!("voxl-push-{}.json", std::process::id()));
-        let open = |login: &str| Push::open(login.into(), Some(file.clone())).unwrap();
+        let open = |login: &str| Push::open(login.into(), Some(file.clone()), None).unwrap();
         let s = Subscription {
             endpoint: "https://push.example/1".into(),
             keys: Keys {

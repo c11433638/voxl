@@ -33,17 +33,13 @@ pub struct AppState {
     pub read_only: bool,
     pub recorder: Arc<crate::record::Recorder>,
     /// The web client's page, with its title filled in (`index_html`).
-    pub index: Bytes,
-    /// The page's icon and its content type (--favicon).
-    pub favicon: Bytes,
-    pub favicon_type: &'static str,
-    /// The app manifest (`manifest`).
-    pub manifest: Bytes,
+    pub index: String,
+    pub icons: Arc<crate::icon::Icons>,
 }
 
 /// The web client's page, titled `title` (--title): the browser tab, and the name of
 /// the app if a viewer installs it.
-pub fn index_html(title: &str) -> Bytes {
+pub fn index_html(title: &str) -> String {
     let mut escaped = String::with_capacity(title.len());
     for c in title.chars() {
         match c {
@@ -55,13 +51,13 @@ pub fn index_html(title: &str) -> Bytes {
             c => escaped.push(c),
         }
     }
-    Bytes::from(include_str!("../web/index.html").replace("{{title}}", &escaped))
+    include_str!("../web/index.html").replace("{{title}}", &escaped)
 }
 
 /// What a browser needs to install the page as an app: opened from the home screen, it
 /// fills the screen without the browser's bars. Not "fullscreen": Android then lays the
 /// on-screen keyboard over the page without telling it, hiding what is being typed.
-pub fn manifest(title: &str) -> Bytes {
+pub fn manifest(title: &str) -> String {
     let icon = |size: u32, purpose: &str| {
         serde_json::json!({
             "src": format!("icon-{size}.png"),
@@ -83,7 +79,7 @@ pub fn manifest(title: &str) -> Bytes {
         // The mark sits well inside the safe zone, so launchers may crop the same images.
         "icons": [icon(192, "any"), icon(512, "any"), icon(192, "maskable"), icon(512, "maskable")],
     });
-    Bytes::from(manifest.to_string())
+    manifest.to_string()
 }
 
 /// The page's icon (--favicon): that file's bytes and content type, or voxl's own icon.
@@ -115,35 +111,13 @@ pub fn favicon(path: Option<&str>) -> Result<(Bytes, &'static str), String> {
     Ok((Bytes::from(bytes), ctype))
 }
 
-async fn favicon_route(State(s): State<AppState>) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, s.favicon_type),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        s.favicon,
-    )
-        .into_response()
-}
-
-async fn manifest_route(State(s): State<AppState>) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "application/manifest+json"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        s.manifest,
-    )
-        .into_response()
-}
-
 async fn index(State(s): State<AppState>) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
         ],
-        s.index,
+        s.icons.link(&s.index),
     )
         .into_response()
 }
@@ -200,6 +174,7 @@ pub fn router(state: AppState) -> Router {
     let wait_routes = Router::new()
         .route("/wait", get(crate::wait::wait))
         .with_state(state.hub.clone());
+    let icon_routes = crate::icon::router(state.icons.clone());
     let app = Router::new();
     #[cfg(target_os = "linux")]
     let app = app
@@ -220,11 +195,6 @@ pub fn router(state: AppState) -> Router {
         .route("/audio.js", bundled!("audio.js"))
         .route("/mic.js", bundled!("mic.js"))
         .route("/sw.js", bundled!("sw.js"))
-        .route("/favicon.ico", get(favicon_route))
-        .route("/manifest.webmanifest", get(manifest_route))
-        .route("/icon-180.png", asset!("icon-180.png", "image/png"))
-        .route("/icon-192.png", asset!("icon-192.png", "image/png"))
-        .route("/icon-512.png", asset!("icon-512.png", "image/png"))
         .route("/inter.woff2", asset!("inter.woff2", "font/woff2"))
         .route("/healthz", get(|| async { "ok" }))
         .route("/stats", get(stats))
@@ -234,6 +204,7 @@ pub fn router(state: AppState) -> Router {
         .merge(file_routes)
         .merge(record_routes)
         .merge(wait_routes)
+        .merge(icon_routes)
 }
 
 async fn stats(State(s): State<AppState>) -> Response {
@@ -753,10 +724,12 @@ mod tests {
             phone: None,
             read_only,
             recorder: crate::record::Recorder::new(hub.clone(), Duration::from_secs(1)),
-            index: Bytes::new(),
-            favicon: Bytes::new(),
-            favicon_type: "image/x-icon",
-            manifest: Bytes::new(),
+            index: String::new(),
+            icons: Arc::new(crate::icon::Icons::load(
+                true,
+                "",
+                (Bytes::new(), "image/x-icon"),
+            )),
         };
         let (tx, _rx) = mpsc::unbounded_channel();
         let client = hub.add_client(tx);

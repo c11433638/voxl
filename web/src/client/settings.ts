@@ -4,6 +4,7 @@ import { cmd, type Tuning, type TuningValues } from '../protocol';
 import type { App } from './app';
 import { installed } from './app';
 import { EDGE } from './touch';
+import { pickIcon, resetIcon } from './icon';
 import type { Keyboard } from './keyboard';
 import { notice } from './notice';
 import { prefs, savePrefs, SPEEDS } from './prefs';
@@ -115,6 +116,7 @@ export function setupSettings(
 			run();
 		});
 		panel.append(b);
+		return b;
 	};
 
 	const sizes = document.createElement('select');
@@ -227,6 +229,14 @@ export function setupSettings(
 		shortcut('Ctrl+Shift+V', 0x56, true);
 		shortcut('Ctrl+A', 0x61);
 	}
+	const icon = [
+		action('自定义主屏幕图标', pickIcon),
+		action('恢复默认图标', resetIcon),
+	];
+	/** From each hello: a viewer who may only watch can't change the icon either. */
+	function setReadOnly(on: boolean) {
+		for (const b of icon) b.hidden = on;
+	}
 	action(touch ? '断开连接' : '断开连接 Ctrl+Alt+Shift+D', session.disconnect);
 	action('忘记浏览器登录', async () => {
 		if (push.isOn()) await push.turnOff();
@@ -254,5 +264,5 @@ export function setupSettings(
 		panel.hidden = true;
 		return was;
 	};
-	return { setSize, setTuning, setPush, close };
+	return { setReadOnly, setSize, setTuning, setPush, close };
 }

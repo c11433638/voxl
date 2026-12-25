@@ -7,6 +7,7 @@ import { el } from './app';
 import { setupAutoKeyboard } from './autokeyboard';
 import { setupBack } from './back';
 import { createAudio } from './audio';
+import { createAwake } from './awake';
 import { createClipboard } from './clipboard';
 import { createCursor } from './cursor';
 import { createFiles } from './files';
@@ -122,6 +123,7 @@ function main() {
 	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
 	const files = createFiles(app);
 	const mic = createMic(app, () => void audio.start());
+	const awake = createAwake();
 	const autoKeyboard = setupAutoKeyboard(app);
 	const back = setupBack(app, [settings.close, hideKeyboard, files.close]);
 
@@ -173,6 +175,7 @@ function main() {
 				updateDisplays(m.displays);
 				resize.setup(m.resize);
 				push.setup(m.push);
+				settings.setReadOnly(app.readOnly);
 				settings.setPush(!!m.push);
 				settings.setSize(m.w, m.h);
 				settings.setTuning(app.readOnly ? undefined : m.tuning, m.audio);
@@ -213,6 +216,7 @@ function main() {
 			case 'stats':
 				window.fps = Math.round(m.fps);
 				window.voxlStats = m;
+				awake.seen(m.fps, m.sound);
 				if (params.has('stats')) {
 					statsEl.style.display = 'block';
 					statsEl.textContent =

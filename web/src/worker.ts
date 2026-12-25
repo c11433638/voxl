@@ -55,6 +55,7 @@ let kfRequested = 0;
 const st = {
 	frames: 0,
 	bytes: 0,
+	sound: 0,
 	decodeMs: 0,
 	pipeMs: 0,
 	lastReport: performance.now(),
@@ -361,6 +362,7 @@ function onVideo(b: Uint8Array) {
 }
 
 function onAudio(b: Uint8Array) {
+	if (b.length >= 2) st.sound++;
 	const port = audioPort;
 	if (!port || typeof AudioDecoder === 'undefined') return;
 	if (b.length < 2) {
@@ -417,6 +419,7 @@ setInterval(() => {
 	const stats: Stats = {
 		t: 'stats',
 		fps: n / dt,
+		sound: st.sound / dt,
 		kbps: (st.bytes * 8) / 1000 / dt,
 		decodeMs: n ? st.decodeMs / n : 0,
 		pipeMs: n ? st.pipeMs / n : 0,
@@ -428,6 +431,7 @@ setInterval(() => {
 	post(stats);
 	st.frames = 0;
 	st.bytes = 0;
+	st.sound = 0;
 	st.decodeMs = 0;
 	st.pipeMs = 0;
 	st.lastReport = now;
