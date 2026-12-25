@@ -34,10 +34,12 @@ mod icon;
 mod input;
 mod lanes;
 mod login;
+mod logins;
 #[cfg(target_os = "macos")]
 mod mac;
 mod mic;
 mod mp4;
+mod page;
 #[cfg(target_os = "linux")]
 mod phone;
 #[cfg(target_os = "linux")]

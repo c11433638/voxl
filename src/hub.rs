@@ -5,7 +5,7 @@ use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 pub enum Out {
@@ -31,6 +31,10 @@ pub struct Client {
     pub min_rtt_ms: AtomicU32,
     /// Exponentially-weighted estimate of delivered bytes/sec, from acks.
     pub delivered: Mutex<RateEst>,
+    /// Asked for a desktop that fits a phone (phone.rs).
+    pub phone: AtomicBool,
+    /// When it last said anything; it answers each ping, which are sent twice a second.
+    pub heard: Mutex<Instant>,
     pub needs_keyframe: AtomicBool,
     /// Has received a keyframe since (re)starting video.
     pub started: AtomicBool,
@@ -50,6 +54,9 @@ pub struct RateEst {
     pub bytes: usize,
     pub rate_bps: f64,
 }
+
+/// A viewer that said nothing for so long is gone.
+const SILENT: Duration = Duration::from_secs(8);
 
 impl Client {
     pub fn send(&self, m: Out) {
@@ -97,6 +104,12 @@ impl Client {
     }
 
     /// Frames in flight and age of the oldest unacknowledged one.
+    /// Whether someone has the picture in front of them. A phone that was put away may
+    /// just fall silent, its connection staying open.
+    pub fn looking(&self) -> bool {
+        self.video.load(Ordering::Relaxed) && self.heard.lock().elapsed() < SILENT
+    }
+
     pub fn backlog(&self) -> (usize, u128) {
         let q = self.inflight.lock();
         (
@@ -328,6 +341,8 @@ impl Hub {
                 bytes: 0,
                 rate_bps: 0.0,
             }),
+            phone: AtomicBool::new(false),
+            heard: Mutex::new(Instant::now()),
             needs_keyframe: AtomicBool::new(true),
             started: AtomicBool::new(false),
             delay: Mutex::new(DelayEst {

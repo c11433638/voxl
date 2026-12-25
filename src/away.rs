@@ -6,7 +6,6 @@
 
 use crate::hub::Hub;
 use crate::push::Push;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
@@ -25,14 +24,9 @@ const ALONE: Duration = Duration::from_secs(3);
 /// Something else may use the desktop, such as another remote desktop: then this long
 /// has to pass without input.
 const IDLE_MS: u32 = 8000;
-/// A viewer whose pictures went unanswered for this long isn't looking.
-const GONE_MS: u128 = 10_000;
 
 fn watched(hub: &Hub) -> bool {
-    let clients = hub.clients.lock();
-    clients
-        .iter()
-        .any(|c| c.video.load(Ordering::Relaxed) && c.backlog().1 < GONE_MS)
+    hub.clients.lock().iter().any(|c| c.looking())
 }
 
 struct Focus {

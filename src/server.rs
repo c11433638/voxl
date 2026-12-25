@@ -3,8 +3,8 @@
 use crate::hub::{Client, Hub, Out};
 use crate::input::InputEvent;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
-use axum::http::header;
+use axum::extract::{RawQuery, State};
+use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -51,7 +51,7 @@ pub fn index_html(title: &str) -> String {
             c => escaped.push(c),
         }
     }
-    include_str!("../web/index.html").replace("{{title}}", &escaped)
+    crate::page::versioned(include_str!("../web/index.html")).replace("{{title}}", &escaped)
 }
 
 /// What a browser needs to install the page as an app: opened from the home screen, it
@@ -111,44 +111,8 @@ pub fn favicon(path: Option<&str>) -> Result<(Bytes, &'static str), String> {
     Ok((Bytes::from(bytes), ctype))
 }
 
-async fn index(State(s): State<AppState>) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        s.icons.link(&s.index),
-    )
-        .into_response()
-}
-
-macro_rules! asset {
-    ($name:literal, $ctype:literal) => {
-        get(|| async {
-            (
-                [
-                    (header::CONTENT_TYPE, $ctype),
-                    (header::CACHE_CONTROL, "no-cache"),
-                ],
-                include_bytes!(concat!("../web/", $name)).as_slice(),
-            )
-        })
-    };
-}
-
-/// Scripts bundled from web/src by build.rs.
-macro_rules! bundled {
-    ($name:literal) => {
-        get(|| async {
-            (
-                [
-                    (header::CONTENT_TYPE, "text/javascript"),
-                    (header::CACHE_CONTROL, "no-cache"),
-                ],
-                include_bytes!(concat!(env!("OUT_DIR"), "/web/", $name)).as_slice(),
-            )
-        })
-    };
+async fn index(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    crate::page::html(&headers, &s.icons.link(&s.index))
 }
 
 pub fn router(state: AppState) -> Router {
@@ -188,14 +152,15 @@ pub fn router(state: AppState) -> Router {
             axum::routing::post(files::trash).with_state(state.files.clone()),
         )
         .route("/files/clipboard", axum::routing::post(clip_files));
+    let page_files = crate::page::FILES.iter().enumerate();
+    let app = page_files.fold(app, |app, (n, file)| {
+        let serve = move |headers: HeaderMap, RawQuery(query): RawQuery| async move {
+            crate::page::file(n, &headers, query.as_deref())
+        };
+        app.route(&format!("/{}", file.name), get(serve))
+    });
     app.route("/", get(index))
         .route("/index.html", get(index))
-        .route("/client.js", bundled!("client.js"))
-        .route("/worker.js", bundled!("worker.js"))
-        .route("/audio.js", bundled!("audio.js"))
-        .route("/mic.js", bundled!("mic.js"))
-        .route("/sw.js", bundled!("sw.js"))
-        .route("/inter.woff2", asset!("inter.woff2", "font/woff2"))
         .route("/healthz", get(|| async { "ok" }))
         .route("/stats", get(stats))
         .route("/ws", get(ws_handler))
@@ -357,6 +322,7 @@ async fn handle_socket(socket: WebSocket, s: AppState) {
     };
     let mut rtts: std::collections::VecDeque<u32> = Default::default();
     while let Some(Ok(msg)) = stream.next().await {
+        *client.heard.lock() = Instant::now();
         match msg {
             Message::Text(t) => handle_text(&s, &client, t.as_str(), &mut rtts),
             // Every binary message from a viewer acts on the desktop (clipboard images,
@@ -665,6 +631,7 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 let want = crate::screen::fit(w, h, max);
                 #[cfg(target_os = "linux")]
                 if let Some(p) = &s.phone {
+                    c.phone.store(true, Ordering::Relaxed);
                     return p.enter(&s.hub, want);
                 }
                 let current = (

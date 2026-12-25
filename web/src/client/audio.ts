@@ -1,6 +1,7 @@
 // Desktop audio: the worker decodes Opus and posts PCM straight to the player worklet
 // over a MessageChannel, so audio never waits on the main thread.
 import type { App } from './app';
+import { withVersion } from './app';
 
 export function createAudio(app: App) {
 	let started = false;
@@ -22,7 +23,7 @@ export function createAudio(app: App) {
 				latencyHint: phone ? 'balanced' : 'interactive',
 				sampleRate: 48000,
 			});
-			await ac.audioWorklet.addModule('audio.js');
+			await ac.audioWorklet.addModule(withVersion('audio.js'));
 			const node = new AudioWorkletNode(ac, 'pcm-player', {
 				outputChannelCount: [2],
 			});

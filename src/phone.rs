@@ -2,8 +2,8 @@
 //! the desktop takes a shape that fits the phone and ordinary windows are maximized, since
 //! they keep their size when the desktop shrinks and would mostly end up off screen. The
 //! panels are hidden to make room; phones have their own way to switch programs (home.rs).
-//! The
-//! next desktop browser to connect gets the old size and windows back.
+//! When the phone is put away, the old size and windows come back for a desktop browser that
+//! is watching, or else for the next one to connect.
 
 use crate::hub::Hub;
 use crate::windows::Windows;
@@ -13,6 +13,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// A phone may be back after a moment, as when its connection broke.
+const PUT_AWAY: Duration = Duration::from_secs(3);
 
 #[derive(Default, Serialize, Deserialize)]
 struct State {
@@ -132,7 +135,7 @@ impl Phone {
                 if resized {
                     windows.refresh(&[]);
                 }
-                me.watch();
+                me.watch(&hub);
             } else {
                 if size(&hub) != want {
                     // Kept for the next desktop browser to try again.
@@ -167,24 +170,35 @@ impl Phone {
         self.save(&s);
     }
 
-    /// Fits windows that open from now on, once each, until a phone's changes are undone.
-    fn watch(self: &Arc<Self>) {
+    /// Fits windows that open from now on, once each, until a phone's changes are undone,
+    /// and undoes them once only desktop browsers are left.
+    fn watch(self: &Arc<Self>, hub: &Arc<Hub>) {
         if self.watching.swap(true, Ordering::SeqCst) {
             return;
         }
-        let me = self.clone();
+        let (me, hub) = (self.clone(), hub.clone());
         std::thread::spawn(move || {
-            if let Err(e) = me.look_after() {
+            if let Err(e) = me.look_after(&hub) {
                 log::warn!("fitting windows: {e}");
             }
             me.watching.store(false, Ordering::SeqCst);
         });
     }
 
-    fn look_after(&self) -> Result<(), String> {
+    fn look_after(self: &Arc<Self>, hub: &Arc<Hub>) -> Result<(), String> {
         let windows = Windows::open(self.display.as_deref())?;
+        // When the last phone was in use, until its changes are being undone.
+        let mut used = Some(Instant::now());
         loop {
             std::thread::sleep(Duration::from_millis(700));
+            match viewers(hub) {
+                (true, _) => used = Some(Instant::now()),
+                (false, true) if used.is_some_and(|t| t.elapsed() >= PUT_AWAY) => {
+                    used = None;
+                    self.leave(hub);
+                }
+                _ => {}
+            }
             let _moving = self.moving.lock();
             if self.state.lock().normal.is_none() {
                 return Ok(());
@@ -203,6 +217,18 @@ impl Phone {
             self.remember(windows.fit_some(&new), panels);
         }
     }
+}
+
+/// Whether phones, and whether others, are being looked at.
+fn viewers(hub: &Hub) -> (bool, bool) {
+    let clients = hub.clients.lock();
+    let any = |phone: bool| {
+        let mut of_kind = clients
+            .iter()
+            .filter(|c| c.phone.load(Ordering::Relaxed) == phone);
+        of_kind.any(|c| c.looking())
+    };
+    (any(true), any(false))
 }
 
 fn size(hub: &Hub) -> (u32, u32) {

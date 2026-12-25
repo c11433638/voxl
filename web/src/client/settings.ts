@@ -6,6 +6,7 @@ import { installed } from './app';
 import { EDGE } from './touch';
 import { pickIcon, resetIcon } from './icon';
 import type { Keyboard } from './keyboard';
+import { createLogins } from './logins';
 import { notice } from './notice';
 import { prefs, savePrefs, SPEEDS } from './prefs';
 import { canPush, type Push } from './push';
@@ -233,9 +234,11 @@ export function setupSettings(
 		action('自定义主屏幕图标', pickIcon),
 		action('恢复默认图标', resetIcon),
 	];
+	const logins = createLogins();
+	const log = action('登录记录', logins.open);
 	/** From each hello: a viewer who may only watch can't change the icon either. */
 	function setReadOnly(on: boolean) {
-		for (const b of icon) b.hidden = on;
+		for (const b of [...icon, log]) b.hidden = on;
 	}
 	action(touch ? '断开连接' : '断开连接 Ctrl+Alt+Shift+D', session.disconnect);
 	action('忘记浏览器登录', async () => {
@@ -262,7 +265,7 @@ export function setupSettings(
 	const close = () => {
 		const was = !panel.hidden;
 		panel.hidden = true;
-		return was;
+		return logins.close() || was;
 	};
 	return { setReadOnly, setSize, setTuning, setPush, close };
 }

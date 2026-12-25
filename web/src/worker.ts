@@ -30,6 +30,16 @@ let soundWs: WebSocket | null = null;
 let wantVideo = true;
 let wantAudio = false;
 let wantSocket = true;
+/** When the server last said anything; it does so twice a second at least. */
+let heard = 0;
+/** So long without a word, the connection is dead, whatever the browser thinks. */
+const SILENT_MS = 10_000;
+/** The same for a page that was just brought back: phones cut the connections of those
+ * behind, and may take minutes to notice. What arrived meanwhile comes at once. */
+const SILENT_BACK_MS = 1500;
+const RETRY_MS = 1000;
+/** A connection that held this long worked. */
+const LASTED_MS = 5000;
 
 // The screen arrives as independent H.264 stripes, one decoder each. A frame is a
 // set of stripe updates sharing an id; frames are presented whole and in order.
@@ -90,19 +100,21 @@ function connect() {
 	if (!wantSocket || (ws && ws.readyState < WebSocket.CLOSING)) return;
 	const sock = new WebSocket(url);
 	ws = sock;
+	let opened = Infinity;
 	sock.binaryType = 'arraybuffer';
 	sock.addEventListener('open', () => {
+		if (sock !== ws) return;
+		opened = heard = performance.now();
 		post({ t: 'status', s: 'open' });
 		send(cmd.video(wantVideo));
 		connectSound();
 	});
 	sock.addEventListener('close', () => {
-		post({ t: 'status', s: 'closed' });
-		soundWs?.close();
-		resetDecoder();
-		setTimeout(connect, 1000);
+		if (sock === ws) closed(performance.now() - opened > LASTED_MS);
 	});
 	sock.addEventListener('message', (e: MessageEvent<string | ArrayBuffer>) => {
+		if (sock !== ws) return;
+		heard = performance.now();
 		if (typeof e.data === 'string') return onText(e.data);
 		const b = new Uint8Array(e.data);
 		switch (b[0]) {
@@ -118,6 +130,29 @@ function connect() {
 		}
 	});
 }
+
+/** The connection is gone. One that `worked` is made anew at once: most often the phone cut
+ * it while the page was behind, and now someone is waiting. */
+function closed(worked: boolean) {
+	ws = null;
+	post({ t: 'status', s: 'closed' });
+	soundWs?.close();
+	resetDecoder();
+	setTimeout(connect, worked ? 0 : RETRY_MS);
+}
+
+/** Gives a connection up that has been silent for that long. */
+function checkSilence(ms: number) {
+	if (ws?.readyState !== WebSocket.OPEN || performance.now() - heard < ms)
+		return;
+	const dead = ws;
+	closed(true);
+	// It may take long to say goodbye.
+	dead.close();
+}
+setInterval(() => {
+	if (wantVideo) checkSilence(SILENT_MS);
+}, 2000);
 
 function connectSound() {
 	if (!wantAudio || ws?.readyState !== WebSocket.OPEN) return;
@@ -456,7 +491,15 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 		case 'video':
 			if (wantVideo !== m.on) {
 				wantVideo = m.on;
-				if (m.on) resetDecoder();
+				if (m.on) {
+					resetDecoder();
+					// Also when it is still waiting to try again.
+					connect();
+					const back = (heard = performance.now());
+					setTimeout(() => {
+						if (heard === back) checkSilence(0);
+					}, SILENT_BACK_MS);
+				}
 				send(cmd.video(m.on));
 			}
 			break;

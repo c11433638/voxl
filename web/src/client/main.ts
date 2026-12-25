@@ -3,7 +3,7 @@
 import { cmd } from '../protocol';
 import type { FromWorker, ToWorker } from '../protocol';
 import type { App } from './app';
-import { el } from './app';
+import { el, withVersion } from './app';
 import { setupAutoKeyboard } from './autokeyboard';
 import { setupBack } from './back';
 import { createAudio } from './audio';
@@ -69,7 +69,7 @@ function main() {
 	const wsUrl = new URL('ws', location.href);
 	wsUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 	wsUrl.search = location.search;
-	const worker = new Worker('worker.js' + location.search);
+	const worker = new Worker(withVersion('worker.js' + location.search));
 	const post = (m: ToWorker, transfer: Transferable[] = []) =>
 		worker.postMessage(m, transfer);
 	const app: App = {

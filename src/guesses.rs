@@ -1,28 +1,36 @@
-//! Wrong passwords by the address they came from. The first few only cost a second each;
-//! after that the address is locked out, longer with every further wrong one, and even the
-//! right password is refused until the time is up, since letting it in would let the guessing
-//! go on.
+//! Wrong passwords by the address they came from. The first two only cost a second each,
+//! the next ones a longer and longer wait, and the fifth in a row locks the address out for a
+//! day. Until the time is up even the right password is refused, since letting it in would
+//! let the guessing go on. Someone signed in can unlock an address (login.rs).
 //! Sending the same wrong password again counts once: a page left open with an outdated
 //! password in its link retries it for as long as it stays open.
 
+use crate::logins::{Entry, Kind};
 use axum::extract::{ConnectInfo, Request};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 
-/// Wrong passwords before the first lockout.
-const FREE: u32 = 5;
-/// Seconds locked out after the FREEth wrong password and each one after it.
-const LOCKS: &[u64] = &[60, 5 * 60, 15 * 60, 3600];
+/// Seconds to wait after the first wrong password in a row, the second and so on; the last
+/// one stands for all that follow.
+const WAITS: [u64; 5] = [0, 0, 60, 5 * 60, LOCKED];
+/// A wait this long is called a lock.
+pub const LOCKED: u64 = 24 * 3600;
 /// An address starts afresh after this long without a wrong password.
-const FORGET: u64 = 24 * 3600;
+const FORGET: u64 = 7 * 24 * 3600;
 /// Addresses remembered at once, so that many senders can't fill the memory.
 const MAX_SENDERS: usize = 10_000;
 
 #[derive(Debug, PartialEq)]
 pub enum Tried {
     Right,
-    Wrong,
+    /// That many in a row now, and so many seconds to wait.
+    Wrong {
+        times: u32,
+        wait: u64,
+    },
+    /// The same wrong one as before, which doesn't count.
+    Again,
     /// Not looked at: this many seconds are left.
     Locked(u64),
 }
@@ -70,12 +78,43 @@ impl Guesses {
         if s.wrong == 0 || s.last_guess != guess {
             s.wrong += 1;
             s.last_guess = guess.to_string();
-            if let Some(over) = s.wrong.checked_sub(FREE) {
-                s.until = now + LOCKS[(over as usize).min(LOCKS.len() - 1)];
-            }
+            s.last_time = now;
+            let wait = WAITS[(s.wrong as usize).min(WAITS.len()) - 1];
+            s.until = now + wait;
+            let times = s.wrong;
+            return Tried::Wrong { times, wait };
         }
         s.last_time = now;
-        Tried::Wrong
+        Tried::Again
+    }
+
+    /// Takes up what the log of sign-ins says, oldest first, after a restart.
+    pub fn restore(&self, entries: &[Entry]) {
+        let mut senders = self.0.lock();
+        for e in entries {
+            senders.remove(&e.from);
+            if e.kind == Kind::Wrong {
+                let sender = Sender {
+                    wrong: e.times,
+                    last_guess: String::new(),
+                    last_time: e.at,
+                    until: e.at + u64::from(e.wait),
+                };
+                senders.insert(e.from.clone(), sender);
+            }
+        }
+    }
+
+    /// The addresses that have to wait, and until when.
+    pub fn waiting(&self, now: u64) -> HashMap<String, u64> {
+        let senders = self.0.lock();
+        let waiting = senders.iter().filter(|(_, s)| s.until > now);
+        waiting.map(|(from, s)| (from.clone(), s.until)).collect()
+    }
+
+    /// Lets an address start afresh; says whether it had wrong ones.
+    pub fn unlock(&self, from: &str) -> bool {
+        self.0.lock().remove(from).is_some()
     }
 }
 
@@ -117,42 +156,72 @@ fn address(peer: Option<IpAddr>, forwarded: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    fn wrong(times: u32, wait: u64) -> Tried {
+        Tried::Wrong { times, wait }
+    }
+
     #[test]
-    fn wrong_passwords_lock_an_address_out_for_longer_and_longer() {
+    fn wrong_passwords_in_a_row_cost_more_and_more_time() {
         let g = Guesses::default();
-        for i in 1..FREE {
-            assert_eq!(g.tried("a", &i.to_string(), false, 1000), Tried::Wrong);
-        }
-        assert_eq!(g.tried("a", "x", false, 1000), Tried::Wrong);
-        // Locked, for the right password too; others are not.
-        assert_eq!(g.tried("a", "right", true, 1000), Tried::Locked(60));
-        assert_eq!(g.tried("a", "y", false, 1059), Tried::Locked(1));
-        assert_eq!(g.tried("b", "right", true, 1000), Tried::Right);
-        // Each further wrong one locks for longer, up to an hour.
-        let mut now = 1060;
-        for lock in [300, 900, 3600, 3600] {
-            assert_eq!(g.tried("a", &now.to_string(), false, now), Tried::Wrong);
-            assert_eq!(g.tried("a", "right", true, now), Tried::Locked(lock));
-            now += lock;
+        let mut now = 1000;
+        for (i, wait) in [0, 0, 60, 300, LOCKED, LOCKED].into_iter().enumerate() {
+            let times = i as u32 + 1;
+            assert_eq!(
+                g.tried("a", &times.to_string(), false, now),
+                wrong(times, wait)
+            );
+            if wait > 0 {
+                // For the right password too; others are not held up.
+                assert_eq!(g.tried("a", "right", true, now), Tried::Locked(wait));
+                assert_eq!(g.tried("a", "x", false, now + wait - 1), Tried::Locked(1));
+                assert_eq!(g.tried("b", "right", true, now), Tried::Right);
+            }
+            now += wait;
         }
         // The right one after that clears the record.
         assert_eq!(g.tried("a", "right", true, now), Tried::Right);
-        assert_eq!(g.tried("a", "z", false, now), Tried::Wrong);
+        assert_eq!(g.tried("a", "z", false, now), wrong(1, 0));
         assert_eq!(g.tried("a", "right", true, now), Tried::Right);
     }
 
     #[test]
     fn repeats_count_once_and_old_ones_are_forgotten() {
         let g = Guesses::default();
+        assert_eq!(g.tried("a", "outdated", false, 1000), wrong(1, 0));
         for _ in 0..50 {
-            assert_eq!(g.tried("a", "outdated", false, 1000), Tried::Wrong);
+            assert_eq!(g.tried("a", "outdated", false, 1000), Tried::Again);
         }
-        assert_eq!(g.tried("a", "right", true, 1000), Tried::Right);
-        for i in 1..FREE {
-            g.tried("a", &i.to_string(), false, 1000);
-        }
-        assert_eq!(g.tried("a", "x", false, 1000 + FORGET), Tried::Wrong);
-        assert_eq!(g.tried("a", "right", true, 1000 + FORGET), Tried::Right);
+        assert_eq!(g.tried("a", "x", false, 1000), wrong(2, 0));
+        assert_eq!(g.tried("a", "y", false, 1000 + FORGET), wrong(1, 0));
+    }
+
+    #[test]
+    fn a_restart_unlocks_nobody_but_someone_signed_in_can() {
+        let entry = |at, kind, from: &str, times, wait| Entry {
+            at,
+            kind,
+            from: from.into(),
+            how: crate::logins::How::Page,
+            agent: String::new(),
+            times,
+            wait,
+        };
+        let g = Guesses::default();
+        g.restore(&[
+            entry(1000, Kind::Wrong, "a", 4, 300),
+            entry(1300, Kind::Wrong, "a", 5, LOCKED as u32),
+            entry(1300, Kind::Wrong, "b", 2, 0),
+            entry(1300, Kind::Wrong, "c", 2, 0),
+            entry(1301, Kind::Right, "c", 0, 0),
+        ]);
+        assert_eq!(
+            g.waiting(1400),
+            HashMap::from([("a".into(), 1300 + LOCKED)])
+        );
+        assert_eq!(g.tried("b", "x", false, 1400), wrong(3, 60));
+        assert_eq!(g.tried("c", "x", false, 1400), wrong(1, 0));
+        assert!(g.unlock("a") && !g.unlock("a"));
+        assert_eq!(g.tried("a", "right", true, 1400), Tried::Right);
     }
 
     #[test]

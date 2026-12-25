@@ -29,6 +29,17 @@ export const installed =
 	!!(navigator as Navigator & { standalone?: boolean }).standalone ||
 	matchMedia('(display-mode: standalone)').matches;
 
+/** The version of the page's files, from this script's own address (src/page.rs). */
+const version = /[?&]v=(\w+)/.exec(
+	(document.currentScript as HTMLScriptElement | null)?.src ?? ''
+)?.[1];
+/** The address of another of them, under which the browser may keep it for good. */
+export function withVersion(file: string): string {
+	return version
+		? `${file}${file.includes('?') ? '&' : '?'}v=${version}`
+		: file;
+}
+
 export function el<T extends HTMLElement = HTMLElement>(id: string): T {
 	const e = document.getElementById(id);
 	if (!e) throw new Error(`voxl: #${id} is missing from index.html`);

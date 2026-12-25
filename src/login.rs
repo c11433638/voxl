@@ -5,10 +5,12 @@
 //! opens a link with the password in `?token=`, which the page passes on to its socket and its
 //! file requests. Programs send `Authorization: Bearer <password>` or Basic credentials
 //! (`curl -u :<password>`), with any user name unless --basic-auth-user names one. An
-//! address that keeps sending wrong passwords, whichever way, is locked out for a while
-//! (guesses.rs); browsers already signed in from there keep working.
+//! address that keeps sending wrong passwords, whichever way, has to wait and is then locked
+//! out (guesses.rs); browsers already signed in from there keep working. Who signed in and who
+//! failed to is logged (logins.rs).
 
-use crate::guesses::{Guesses, Tried};
+use crate::guesses::{Guesses, Tried, LOCKED};
+use crate::logins::{Entry, How, Kind, Logins};
 use axum::extract::{FromRequest, Query, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::Next;
@@ -55,6 +57,9 @@ pub struct Login {
     revoked_file: Option<PathBuf>,
     /// Wrong passwords by the address they came from.
     guesses: Guesses,
+    logins: Logins,
+    /// The log isn't shown to those who may only watch (--read-only).
+    read_only: bool,
 }
 
 impl Login {
@@ -65,6 +70,8 @@ impl Login {
             revoked: Default::default(),
             revoked_file: None,
             guesses: Guesses::default(),
+            logins: Logins::default(),
+            read_only: false,
         }
     }
 
@@ -86,7 +93,10 @@ impl Login {
         let password = given.unwrap_or_else(random_password);
         let user = a.get("basic-auth-user").filter(|u| !u.is_empty()).cloned();
         let mut login = Login::new(user, password);
+        login.read_only = crate::truthy(a.get("read-only"), false);
         login.load_revoked();
+        login.logins = Logins::load(state_file("logins.jsonl"));
+        login.guesses.restore(&login.logins.entries());
         Some((login, generated))
     }
 
@@ -159,10 +169,7 @@ impl Login {
     }
 
     fn load_revoked(&mut self) {
-        let dir = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")));
-        self.revoked_file = dir.map(|d| d.join("voxl/signed-out.json"));
+        self.revoked_file = state_file("signed-out.json");
         let saved = self
             .revoked_file
             .as_ref()
@@ -262,6 +269,14 @@ impl Login {
     }
 }
 
+/// Where voxl keeps a file between restarts.
+fn state_file(name: &str) -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")));
+    dir.map(|d| d.join("voxl").join(name))
+}
+
 /// How long a browser stays signed in: until it closes, for a week, or for good.
 #[derive(Clone, Copy)]
 enum Stay {
@@ -318,8 +333,7 @@ fn login_page(problem: Option<&str>) -> Response {
 /// The answer to an address that is locked out for another `wait` seconds.
 fn locked(wait: u64, html: bool) -> Response {
     let mut resp = if html {
-        let minutes = wait.div_ceil(60);
-        login_page(Some(&format!("密码错误次数太多,请 {minutes} 分钟后再试。")))
+        login_page(Some(&waiting(wait)))
     } else {
         "too many wrong passwords, try again later".into_response()
     };
@@ -328,10 +342,99 @@ fn locked(wait: u64, html: bool) -> Response {
     resp
 }
 
-/// Slows down guessing.
-async fn wrong_password(from: &str) {
-    log::warn!("wrong password from {from}");
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+/// Tells people how long that is, and what else they can do about a long one.
+fn waiting(wait: u64) -> String {
+    if wait <= 3600 {
+        let minutes = wait.div_ceil(60);
+        return format!("密码连续错误,请 {minutes} 分钟后再试。");
+    }
+    let hours = wait.div_ceil(3600);
+    format!(
+        "密码连续错误太多次,这个地址已被锁住,请 {hours} 小时后再试,\
+         或在已登录的设备上解锁:设置 → 登录记录。"
+    )
+}
+
+impl Login {
+    /// Checks a password against the ones before from that address, and logs it.
+    async fn tried(&self, who: &Who, how: How, guess: &str, right: bool) -> Tried {
+        let now = now();
+        let tried = self.guesses.tried(&who.from, guess, right, now);
+        let entry = |kind, times, wait: u64| Entry {
+            at: now,
+            kind,
+            from: who.from.clone(),
+            how,
+            agent: who.agent.clone(),
+            times,
+            wait: wait as u32,
+        };
+        match tried {
+            Tried::Right => self.logins.add(entry(Kind::Right, 0, 0)),
+            Tried::Wrong { times, wait } => {
+                let from = &who.from;
+                log::warn!("wrong password from {from}, {times} in a row; {wait} s to wait");
+                self.logins.add(entry(Kind::Wrong, times, wait));
+            }
+            Tried::Again | Tried::Locked(_) => {}
+        }
+        if matches!(tried, Tried::Wrong { .. } | Tried::Again) {
+            // Slows down guessing.
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        tried
+    }
+
+    /// The log for the settings, the newest first.
+    fn log(&self, who: &Who) -> Response {
+        let mut entries = self.logins.entries();
+        entries.reverse();
+        let waiting = self.guesses.waiting(now());
+        let log = serde_json::json!({
+            "entries": entries, "waiting": waiting, "you": who.from, "locked": LOCKED,
+        });
+        ([(header::CACHE_CONTROL, "no-store")], axum::Json(log)).into_response()
+    }
+
+    fn unlock(&self, who: &Who, from: String) -> Response {
+        if !self.guesses.unlock(&from) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        log::info!("{} unlocked {from}", who.from);
+        self.logins.add(Entry {
+            at: now(),
+            kind: Kind::Unlocked,
+            from,
+            how: How::Page,
+            agent: who.agent.clone(),
+            times: 0,
+            wait: 0,
+        });
+        StatusCode::NO_CONTENT.into_response()
+    }
+}
+
+/// Who sends a request.
+struct Who {
+    from: String,
+    agent: String,
+}
+
+impl Who {
+    fn new(req: &Request) -> Self {
+        let agent = req.headers().get(header::USER_AGENT);
+        Who {
+            from: crate::guesses::sender(req),
+            agent: agent
+                .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Unlock {
+    from: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -341,16 +444,16 @@ struct SignIn {
     remember: Option<String>,
 }
 
-async fn sign_in(login: &Login, from: &str, req: Request) -> Response {
+async fn sign_in(login: &Login, who: &Who, req: Request) -> Response {
     let headers = req.headers().clone();
     let Ok(form) = axum::Form::<SignIn>::from_request(req, &()).await else {
         return login_page(None);
     };
     let right = same(&form.password, &login.password);
-    match login.guesses.tried(from, &form.password, right, now()) {
+    match login.tried(who, How::Page, &form.password, right).await {
         Tried::Right => {}
-        Tried::Wrong => {
-            wrong_password(from).await;
+        Tried::Wrong { wait, .. } if wait > 0 => return locked(wait, true),
+        Tried::Wrong { .. } | Tried::Again => {
             return login_page(Some("密码不对,请重试。"));
         }
         Tried::Locked(wait) => return locked(wait, true),
@@ -399,10 +502,10 @@ fn sign_out(login: &Login, headers: &HeaderMap) -> Response {
 /// Middleware for every route: a request without the password gets the login page (or, from
 /// a program, 401 with a Basic challenge) instead of the handler's answer.
 pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) -> Response {
-    let from = crate::guesses::sender(&req);
+    let who = Who::new(&req);
     if req.method() == Method::POST {
         match req.uri().path() {
-            "/login" => return sign_in(&login, &from, req).await,
+            "/login" => return sign_in(&login, &who, req).await,
             "/trust" => return trust(&login, req.headers()),
             "/logout" => return sign_out(&login, req.headers()),
             _ => {}
@@ -423,15 +526,31 @@ pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) ->
     if let Some(attempt) = Login::attempt(req.uri(), req.headers()) {
         password = login.has_password(req.uri(), req.headers());
         if password || !session {
-            match login.guesses.tried(&from, &attempt, password, now()) {
-                Tried::Right => {}
-                Tried::Wrong => wrong_password(&from).await,
+            let how = match req.headers().contains_key(header::AUTHORIZATION) {
+                true => How::Program,
+                false => How::Link,
+            };
+            match login.tried(&who, how, &attempt, password).await {
+                Tried::Right | Tried::Wrong { .. } | Tried::Again => {}
                 Tried::Locked(_) if session => password = false,
                 Tried::Locked(wait) => return locked(wait, html),
             }
         }
     }
     if password || session {
+        match (req.method(), req.uri().path()) {
+            (_, "/logins" | "/logins/unlock") if login.read_only => {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            (&Method::GET, "/logins") => return login.log(&who),
+            (&Method::POST, "/logins/unlock") => {
+                return match axum::Json::<Unlock>::from_request(req, &()).await {
+                    Ok(axum::Json(Unlock { from })) => login.unlock(&who, from),
+                    Err(e) => e.into_response(),
+                };
+            }
+            _ => {}
+        }
         // Opening the page with the password signs the browser in.
         let sign_in = password && matches!(req.uri().path(), "/" | "/index.html");
         let cookie = sign_in.then(|| login.cookie(req.headers(), Stay::Week));

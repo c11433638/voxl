@@ -1,7 +1,7 @@
 // Microphone: capture -> Opus (WebCodecs) -> server, which feeds the VM's microphone.
 import { Bin, cmd } from '../protocol';
 import type { App } from './app';
-import { el } from './app';
+import { el, withVersion } from './app';
 
 const RATE = 48000;
 /** How long the microphone waits for a broken connection to come back. */
@@ -118,7 +118,7 @@ export function createMic(app: App, resumeSound: () => void) {
 			// Unplugged, or its permission was taken back.
 			stream.getAudioTracks()[0].addEventListener('ended', stop);
 			ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
-			await ctx.audioWorklet.addModule('mic.js');
+			await ctx.audioWorklet.addModule(withVersion('mic.js'));
 			enc = await opusEncoder();
 			const node = new AudioWorkletNode(ctx, 'mic-capture', {
 				numberOfInputs: 1,

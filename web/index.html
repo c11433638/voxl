@@ -923,6 +923,7 @@
 				font: 14px/1.4 var(--font);
 			}
 			#settings button,
+			#logins button,
 			.notice button,
 			#edit-keys button,
 			#paused button,
@@ -940,8 +941,71 @@
 			#settings button {
 				text-align: left;
 			}
+			#logins {
+				position: fixed;
+				inset: 0;
+				z-index: 8;
+				display: flex;
+				flex-direction: column;
+				gap: 8px;
+				box-sizing: border-box;
+				width: min(640px, 100vw - 16px);
+				height: fit-content;
+				max-height: calc(100dvh - 120px);
+				margin: auto;
+				padding: 12px;
+				border: 1px solid #57708c;
+				border-radius: 10px;
+				background: #192435;
+				color: #fff;
+				font: 13px/1.4 var(--font);
+			}
+			#logins header {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				font-size: 15px;
+			}
+			#logins div {
+				overflow: auto;
+				overscroll-behavior: contain;
+				touch-action: pan-y;
+			}
+			#logins table {
+				width: 100%;
+				border-collapse: collapse;
+			}
+			#logins th {
+				position: sticky;
+				top: 0;
+				background: #192435;
+				font-weight: 600;
+			}
+			#logins th,
+			#logins td {
+				padding: 6px 8px 6px 0;
+				border-bottom: 1px solid #2c3d54;
+				text-align: left;
+				vertical-align: top;
+				overflow-wrap: anywhere;
+			}
+			#logins td:first-child {
+				white-space: nowrap;
+			}
+			#logins tr.wrong td:last-child {
+				color: #ff9b8f;
+			}
+			#logins tr.right td:last-child {
+				color: #8fe0a4;
+			}
+			#logins td button {
+				display: block;
+				margin-top: 4px;
+			}
 			#settings label[hidden],
 			#settings[hidden],
+			#settings button[hidden],
+			#logins[hidden],
 			#edit-keys[hidden],
 			#paused[hidden] {
 				display: none;
