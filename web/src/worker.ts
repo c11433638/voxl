@@ -32,11 +32,20 @@ let wantAudio = false;
 let wantSocket = true;
 /** When the server last said anything; it does so twice a second at least. */
 let heard = 0;
-/** So long without a word, the connection is dead, whatever the browser thinks. */
+/** So long without a word, the connection may be dead, whatever the browser thinks. */
+const DOUBT_MS = 2500;
+/** And so long, it is. */
 const SILENT_MS = 10_000;
-/** The same for a page that was just brought back: phones cut the connections of those
- * behind, and may take minutes to notice. What arrived meanwhile comes at once. */
-const SILENT_BACK_MS = 1500;
+/** A second connection, made when the first may be dead. Whichever works first is kept: a
+ * network that only got stuck needs no new one, and a dead one costs no waiting. */
+let spare: WebSocket | null = null;
+let spareAt = 0;
+const SPARE_MS = 5000;
+/** The least time (ms, by both clocks) a ping of this connection took. */
+let soonest = Infinity;
+/** Later than that by so much, a ping is an old one that waited here: phones hold back what
+ * came for a page behind, and may have cut its connection since. */
+const LATE_MS = 1500;
 const RETRY_MS = 1000;
 /** A connection that held this long worked. */
 const LASTED_MS = 5000;
@@ -98,18 +107,31 @@ function post(m: FromWorker, transfer: Transferable[] = []) {
 
 function connect() {
 	if (!wantSocket || (ws && ws.readyState < WebSocket.CLOSING)) return;
+	ws = dial();
+}
+
+function dial(): WebSocket {
 	const sock = new WebSocket(url);
-	ws = sock;
 	let opened = Infinity;
+	heard = performance.now();
 	sock.binaryType = 'arraybuffer';
 	sock.addEventListener('open', () => {
+		if (sock === spare) {
+			const dead = ws;
+			closed(true);
+			// It may take long to say goodbye.
+			dead?.close();
+		}
 		if (sock !== ws) return;
-		opened = heard = performance.now();
+		works();
+		opened = heard;
+		soonest = Infinity;
 		post({ t: 'status', s: 'open' });
 		send(cmd.video(wantVideo));
 		connectSound();
 	});
 	sock.addEventListener('close', () => {
+		if (sock === spare) spare = null;
 		if (sock === ws) closed(performance.now() - opened > LASTED_MS);
 	});
 	sock.addEventListener('message', (e: MessageEvent<string | ArrayBuffer>) => {
@@ -119,6 +141,7 @@ function connect() {
 		const b = new Uint8Array(e.data);
 		switch (b[0]) {
 			case Bin.Video:
+				works();
 				onVideo(b);
 				break;
 			case Bin.Cursor:
@@ -129,30 +152,47 @@ function connect() {
 				break;
 		}
 	});
+	return sock;
 }
 
 /** The connection is gone. One that `worked` is made anew at once: most often the phone cut
  * it while the page was behind, and now someone is waiting. */
 function closed(worked: boolean) {
-	ws = null;
+	ws = spare;
+	spare = null;
 	post({ t: 'status', s: 'closed' });
 	soundWs?.close();
 	resetDecoder();
-	setTimeout(connect, worked ? 0 : RETRY_MS);
+	if (!ws) setTimeout(connect, worked ? 0 : RETRY_MS);
 }
 
-/** Gives a connection up that has been silent for that long. */
-function checkSilence(ms: number) {
-	if (ws?.readyState !== WebSocket.OPEN || performance.now() - heard < ms)
-		return;
-	const dead = ws;
-	closed(true);
-	// It may take long to say goodbye.
-	dead.close();
+/** The connection in use does work. */
+function works() {
+	heard = performance.now();
+	const other = spare;
+	spare = null;
+	other?.close();
+}
+/** It may not. */
+function doubt() {
+	const now = performance.now();
+	if (!wantSocket || !ws || (spare && now - spareAt < SPARE_MS)) return;
+	const [old, since] = [spare, heard];
+	spareAt = now;
+	spare = dial();
+	heard = since;
+	old?.close();
 }
 setInterval(() => {
-	if (wantVideo) checkSilence(SILENT_MS);
-}, 2000);
+	if (!wantVideo || !ws) return;
+	const silence = performance.now() - heard;
+	if (silence > SILENT_MS) {
+		const dead = ws;
+		closed(true);
+		heard = performance.now();
+		dead.close();
+	} else if (silence > DOUBT_MS) doubt();
+}, 500);
 
 function connectSound() {
 	if (!wantAudio || ws?.readyState !== WebSocket.OPEN) return;
@@ -180,6 +220,9 @@ function onText(s: string) {
 	}
 	if (m.t === 'ping') {
 		send(cmd.pong(m.s));
+		const took = Date.now() - m.s / 1000;
+		soonest = Math.min(soonest, took);
+		if (took - soonest < LATE_MS) works();
 		return;
 	}
 	if (m.t === 'close') {
@@ -495,10 +538,8 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 					resetDecoder();
 					// Also when it is still waiting to try again.
 					connect();
-					const back = (heard = performance.now());
-					setTimeout(() => {
-						if (heard === back) checkSilence(0);
-					}, SILENT_BACK_MS);
+					heard = performance.now();
+					doubt();
 				}
 				send(cmd.video(m.on));
 			}
@@ -506,7 +547,10 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 		case 'connect':
 			wantSocket = m.on;
 			if (m.on) connect();
-			else ws?.close();
+			else {
+				spare?.close();
+				ws?.close();
+			}
 			break;
 		case 'audioPort':
 			audioPort = m.port;

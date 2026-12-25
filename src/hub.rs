@@ -39,6 +39,14 @@ pub struct Client {
     /// Has received a keyframe since (re)starting video.
     pub started: AtomicBool,
     pub delay: Mutex<DelayEst>,
+    /// The page it belongs to: one has two connections, one of them for the sound.
+    pub page: std::sync::OnceLock<String>,
+    /// It is that page's connection for the picture and the input, not the one for sound.
+    pub main: AtomicBool,
+    /// The page has made a new one instead.
+    pub replaced: tokio::sync::Notify,
+    /// When it was last clicked, typed or scrolled in, at first when it came.
+    pub used: Mutex<Instant>,
 }
 
 /// Send->ack delay tracking: `base` is the (slowly expiring) minimum, the excess over
@@ -55,6 +63,8 @@ pub struct RateEst {
     pub rate_bps: f64,
 }
 
+/// A viewer that said nothing for so long doesn't hold up others.
+const AWAY: Duration = Duration::from_secs(3);
 /// A viewer that said nothing for so long is gone.
 const SILENT: Duration = Duration::from_secs(8);
 
@@ -350,6 +360,10 @@ impl Hub {
                 base_at: Instant::now(),
                 queue_ms: 0.0,
             }),
+            page: Default::default(),
+            main: AtomicBool::new(false),
+            replaced: Default::default(),
+            used: Mutex::new(Instant::now()),
         });
         self.clients.lock().push(c.clone());
         c
@@ -360,13 +374,52 @@ impl Hub {
         self.wake();
     }
 
+    /// Who gets the sound. With the desktop open twice, on a computer and a phone or in two
+    /// windows, both would play it, one a moment after the other: so only the page that was
+    /// used last does, for as long as it is there.
+    pub fn listener(&self) -> Option<u64> {
+        let clients = self.clients.lock();
+        let rank = |c: &Arc<Client>| {
+            let other = |p: &&Arc<Client>| p.id != c.id && p.page.get() == c.page.get();
+            let page = c.page.get().and_then(|_| clients.iter().find(other));
+            let page = page.unwrap_or(c);
+            let there = page.heard.lock().elapsed() < SILENT;
+            let used = *page.used.lock();
+            (there, used, c.id)
+        };
+        let sound = clients.iter().filter(|c| c.audio.load(Ordering::Relaxed));
+        sound.max_by_key(|c| rank(c)).map(|c| c.id)
+    }
+
+    /// The page's earlier connection, should it still be here, is dead: nothing waits for it.
+    pub fn replace(&self, c: &Client) {
+        for old in self.clients.lock().iter() {
+            let main = old.id < c.id && old.main.load(Ordering::Relaxed);
+            if main && c.page.get().is_some() && old.page.get() == c.page.get() {
+                old.video.store(false, Ordering::Relaxed);
+                old.replaced.notify_one();
+            }
+        }
+    }
+
+    /// Those who are watching. One that fell silent, such as a computer gone to sleep, is
+    /// left out while there are others, who would have to wait for it; should it wake up, it
+    /// starts over with a keyframe.
     pub fn video_clients(&self) -> Vec<Arc<Client>> {
-        self.clients
-            .lock()
-            .iter()
-            .filter(|c| c.video.load(Ordering::Relaxed))
+        let clients = self.clients.lock();
+        let on = clients.iter().filter(|c| c.video.load(Ordering::Relaxed));
+        let (away, here): (Vec<_>, Vec<_>) = on
             .cloned()
-            .collect()
+            .partition(|c| c.main.load(Ordering::Relaxed) && c.heard.lock().elapsed() > AWAY);
+        if here.is_empty() {
+            return away;
+        }
+        for c in away {
+            c.inflight.lock().clear();
+            c.started.store(false, Ordering::Relaxed);
+            c.needs_keyframe.store(true, Ordering::Relaxed);
+        }
+        here
     }
 
     /// The `hello` message: current geometry plus the server's settings.
@@ -424,5 +477,91 @@ impl Hub {
             client.send(Out::Text("{\"t\":\"close\"}".into()));
         }
         Some(crate::mac::DisplayRequest { id, sender, ready })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page with both its connections; answers them.
+    fn page(hub: &Hub, name: &str) -> [Arc<Client>; 2] {
+        [false, true].map(|sound| {
+            let c = hub.add_client(mpsc::unbounded_channel().0);
+            c.page.set(name.into()).unwrap();
+            c.audio.store(sound, Ordering::Relaxed);
+            c
+        })
+    }
+
+    #[test]
+    fn only_the_page_used_last_gets_the_sound() {
+        let hub = Hub::new();
+        assert_eq!(hub.listener(), None);
+        let [computer, computer_sound] = page(&hub, "computer");
+        assert_eq!(hub.listener(), Some(computer_sound.id));
+        let [phone, phone_sound] = page(&hub, "phone");
+        assert_eq!(hub.listener(), Some(phone_sound.id));
+        *computer.used.lock() = Instant::now();
+        assert_eq!(hub.listener(), Some(computer_sound.id));
+        *phone.used.lock() = Instant::now();
+        assert_eq!(hub.listener(), Some(phone_sound.id));
+        // Put away, its connection still open.
+        let long_ago = Instant::now().checked_sub(SILENT * 2).unwrap();
+        *phone.heard.lock() = long_ago;
+        assert_eq!(hub.listener(), Some(computer_sound.id));
+        *phone.heard.lock() = Instant::now();
+        hub.remove_client(phone_sound.id);
+        assert_eq!(hub.listener(), Some(computer_sound.id));
+    }
+
+    #[tokio::test]
+    async fn a_page_that_connects_again_replaces_its_old_connection() {
+        let hub = Hub::new();
+        let watching = |name| {
+            let [main, sound] = page(&hub, name);
+            main.main.store(true, Ordering::Relaxed);
+            main.video.store(true, Ordering::Relaxed);
+            (main, sound)
+        };
+        let ended = |c: &Client| {
+            use futures_util::FutureExt;
+            c.replaced.notified().now_or_never().is_some()
+        };
+        let (other, _) = watching("computer");
+        let (old, old_sound) = watching("phone");
+        let (new, _) = watching("phone");
+        hub.replace(&new);
+        assert!(ended(&old));
+        assert!(!ended(&old_sound) && !ended(&new) && !ended(&other));
+        let ids: Vec<_> = hub.video_clients().iter().map(|c| c.id).collect();
+        assert_eq!(ids, [other.id, new.id]);
+        // The old one's last words must not end the new one.
+        hub.replace(&old);
+        assert!(!ended(&new));
+    }
+
+    #[test]
+    fn a_silent_viewer_does_not_hold_up_the_others() {
+        let hub = Hub::new();
+        let [computer, phone] = ["computer", "phone"].map(|name| {
+            let [main, _] = page(&hub, name);
+            main.main.store(true, Ordering::Relaxed);
+            main.video.store(true, Ordering::Relaxed);
+            main.needs_keyframe.store(false, Ordering::Relaxed);
+            main
+        });
+        let ids = || hub.video_clients().iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(), [computer.id, phone.id]);
+        *computer.heard.lock() = Instant::now().checked_sub(AWAY * 2).unwrap();
+        assert_eq!(ids(), [phone.id]);
+        *computer.heard.lock() = Instant::now();
+        assert_eq!(ids(), [computer.id, phone.id]);
+        assert!(computer.needs_keyframe.load(Ordering::Relaxed));
+        assert!(!phone.needs_keyframe.load(Ordering::Relaxed));
+        // Alone, it goes on being asked.
+        hub.remove_client(phone.id);
+        *computer.heard.lock() = Instant::now().checked_sub(AWAY * 2).unwrap();
+        assert_eq!(ids(), [computer.id]);
     }
 }

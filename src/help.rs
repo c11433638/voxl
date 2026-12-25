@@ -32,7 +32,8 @@ Video:
   --crf                         base quality (default 24)
   --max-kbps, --min-kbps        adaptive bitrate ceiling and floor
                                 (default 30000, 2000)
-  --preset                      x264 preset (default ultrafast)
+  --preset                      x264 preset (default superfast, or ultrafast
+                                on screens larger than 1280x1024)
   --encoder-threads             x264 sliced threads (default min(4, cores/4))
   --adaptive-threads            encode on one thread, fanning out only under
                                 sustained heavy motion (default false)

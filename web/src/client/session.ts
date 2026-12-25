@@ -1,7 +1,8 @@
-// The connection's life beyond the socket: disconnecting on request or after a while in
-// the background, and signing this browser out.
+// The connection's life beyond the socket: disconnecting on request, after a while in the
+// background or for another page, and signing this browser out.
 import type { App } from './app';
 import { installed } from './app';
+import { dropPage } from './kept';
 
 const BACKGROUND_MS = 5 * 60 * 1000;
 
@@ -14,7 +15,6 @@ export function createSession(app: App) {
 	over.id = 'paused';
 	over.hidden = true;
 	const text = document.createElement('p');
-	text.textContent = '已断开。远端桌面仍在运行。';
 	const again = document.createElement('button');
 	again.type = 'button';
 	again.textContent = '重新连接';
@@ -22,15 +22,37 @@ export function createSession(app: App) {
 	over.append(text, again);
 	document.body.append(over);
 
+	// In one browser only the page in front stays connected: a second one would take half
+	// the network and slow down the picture of both.
+	const pages = new BroadcastChannel(`voxl ${location.pathname}`);
+	const claim = () => {
+		if (app.inIframe || document.hidden) return;
+		// eslint-disable-next-line unicorn/require-post-message-target-origin -- not a window
+		pages.postMessage('mine');
+	};
+	pages.addEventListener('message', () => {
+		if (app.inIframe || state !== 'on') return;
+		if (document.hidden) leave();
+		else disconnect('已在另一个窗口打开。');
+	});
+
+	/** Until the page is looked at again. */
+	function leave() {
+		clearTimeout(timer);
+		state = 'background';
+		app.post({ t: 'connect', on: false });
+	}
 	function connect() {
+		claim();
 		state = 'on';
 		over.hidden = true;
 		app.post({ t: 'connect', on: true });
 	}
-	function disconnect() {
+	function disconnect(why = '已断开。远端桌面仍在运行。') {
 		clearTimeout(timer);
 		state = 'off';
 		app.post({ t: 'connect', on: false });
+		text.textContent = why;
 		over.hidden = false;
 		again.focus();
 	}
@@ -38,13 +60,12 @@ export function createSession(app: App) {
 		clearTimeout(timer);
 		if (!document.hidden) {
 			if (state === 'background') connect();
+			else if (state === 'on') claim();
 			return;
 		}
 		if (state !== 'on') return;
 		timer = setTimeout(() => {
-			if (!document.hidden) return;
-			state = 'background';
-			app.post({ t: 'connect', on: false });
+			if (document.hidden) leave();
 		}, BACKGROUND_MS);
 	}
 	document.addEventListener('visibilitychange', watch);
@@ -67,20 +88,24 @@ export function createSession(app: App) {
 		void fetch('trust', { method: 'POST' }).catch(() => {});
 
 	return {
-		disconnect,
+		disconnect: () => disconnect(),
 		/** Signed out elsewhere, or the week is over: the page itself shows the login. */
 		async checkLogin() {
 			if (state !== 'on') return;
 			const r = await fetch(`stats${location.search}`, {
 				cache: 'no-store',
 			}).catch(() => null);
-			if (r?.status === 401) location.reload();
+			if (r?.status !== 401) return;
+			await dropPage();
+			location.reload();
 		},
 		async forget() {
 			const r = await fetch('logout', { method: 'POST' }).catch(() => null);
+			if (!r?.ok) return false;
+			await dropPage();
 			// Without a sign-in link's password, which would sign in again.
-			if (r?.ok) location.replace(location.pathname);
-			return !!r?.ok;
+			location.replace(location.pathname);
+			return true;
 		},
 	};
 }

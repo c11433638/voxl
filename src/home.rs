@@ -15,7 +15,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use x11rb::protocol::composite::ConnectionExt as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
 
@@ -23,7 +23,7 @@ use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
 const PICTURE: (usize, usize) = (360, 640);
 /// Icons are shown at up to this size.
 const ICON: u32 = 128;
-/// Programs are looked up again after this long.
+/// Programs are looked up again after this long, or once one was added or removed.
 const KEEP: Duration = Duration::from_secs(300);
 
 /// A program that can be started, from its .desktop file.
@@ -43,8 +43,14 @@ struct App {
 
 struct Home {
     display: Option<String>,
-    apps: Mutex<Option<(Instant, Arc<Apps>)>>,
+    apps: Mutex<Option<Kept>>,
     shortcuts: Shortcuts,
+}
+
+struct Kept {
+    at: Instant,
+    changed: Vec<Option<SystemTime>>,
+    apps: Arc<Apps>,
 }
 
 #[derive(Default)]
@@ -248,16 +254,25 @@ fn find_icons(names: HashSet<&str>) -> HashMap<String, PathBuf> {
     found
 }
 
-fn load_apps() -> Apps {
-    let mut dirs = data_dirs()
-        .into_iter()
-        .map(|d| read_apps(&d.join("applications")));
+/// Where .desktop files are: on the desktop, the user's own and then everyone's.
+fn app_dirs() -> Vec<PathBuf> {
+    let menus = data_dirs().into_iter().map(|d| d.join("applications"));
+    std::iter::once(home_dir().join("Desktop"))
+        .chain(menus)
+        .collect()
+}
+
+/// When files were last added to these folders or removed from them.
+fn changed(dirs: &[PathBuf]) -> Vec<Option<SystemTime>> {
+    let time = |d: &PathBuf| d.metadata().and_then(|m| m.modified()).ok();
+    dirs.iter().map(time).collect()
+}
+
+fn load_apps(dirs: &[PathBuf]) -> Apps {
+    let mut dirs = dirs.iter().map(|d| read_apps(d));
+    let desktop = dirs.next().unwrap_or_default();
     let own = dirs.next().unwrap_or_default();
-    let list = choose(
-        read_apps(&home_dir().join("Desktop")),
-        own,
-        dirs.flatten().collect(),
-    );
+    let list = choose(desktop, own, dirs.flatten().collect());
     let names = list.iter().map(|a| a.icon.as_str());
     let found = find_icons(names.filter(|i| !i.starts_with('/')).collect());
     let icon = |a: &App| {
@@ -305,11 +320,18 @@ impl App {
 impl Home {
     fn apps(&self) -> Arc<Apps> {
         let mut kept = self.apps.lock();
+        let dirs = app_dirs();
+        // Before reading them, so that nothing added meanwhile is missed.
+        let changed = changed(&dirs);
         match &*kept {
-            Some((at, apps)) if at.elapsed() < KEEP => apps.clone(),
+            Some(k) if k.at.elapsed() < KEEP && k.changed == changed => k.apps.clone(),
             _ => {
-                let apps = Arc::new(load_apps());
-                *kept = Some((Instant::now(), apps.clone()));
+                let apps = Arc::new(load_apps(&dirs));
+                *kept = Some(Kept {
+                    at: Instant::now(),
+                    changed,
+                    apps: apps.clone(),
+                });
                 apps
             }
         }

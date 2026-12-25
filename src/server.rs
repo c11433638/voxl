@@ -217,12 +217,13 @@ async fn ws_handler(
     State(s): State<AppState>,
 ) -> Response {
     let sound = q.get("sound").is_some_and(|v| v == "1");
+    let page = q.get("page").cloned();
     ws.max_message_size(64 << 20)
         .on_upgrade(move |socket| async move {
             if sound {
-                handle_sound(socket, s).await;
+                handle_sound(socket, s, page).await;
             } else {
-                handle_socket(socket, s).await;
+                handle_socket(socket, s, page).await;
             }
         })
 }
@@ -230,11 +231,14 @@ async fn ws_handler(
 /// Sound that waited longer than this many frames (20 ms each) is not worth sending.
 const SOUND_BACKLOG: usize = 60;
 
-async fn handle_sound(socket: WebSocket, s: AppState) {
+async fn handle_sound(socket: WebSocket, s: AppState, page: Option<String>) {
     use futures_util::{SinkExt, StreamExt};
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
     let client = s.hub.add_client(tx);
+    if let Some(page) = page {
+        let _ = client.page.set(page);
+    }
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
             // Every client gets the news about the desktop; here only the sound counts.
@@ -265,7 +269,7 @@ async fn handle_sound(socket: WebSocket, s: AppState) {
     s.hub.remove_client(client.id);
 }
 
-async fn handle_socket(socket: WebSocket, s: AppState) {
+async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>) {
     use futures_util::{SinkExt, StreamExt};
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
@@ -279,6 +283,10 @@ async fn handle_socket(socket: WebSocket, s: AppState) {
         }
         s.hub.add_client(tx)
     };
+    client.main.store(true, Ordering::Relaxed);
+    if let Some(page) = page {
+        let _ = client.page.set(page);
+    }
     log::info!("client {} connected", client.id);
     // A viewer arriving at a dimmed Mac sees its screen, as a local user would.
     #[cfg(target_os = "macos")]
@@ -321,7 +329,12 @@ async fn handle_socket(socket: WebSocket, s: AppState) {
         })
     };
     let mut rtts: std::collections::VecDeque<u32> = Default::default();
-    while let Some(Ok(msg)) = stream.next().await {
+    loop {
+        let msg = tokio::select! {
+            m = stream.next() => m,
+            _ = client.replaced.notified() => None,
+        };
+        let Some(Ok(msg)) = msg else { break };
         *client.heard.lock() = Instant::now();
         match msg {
             Message::Text(t) => handle_text(&s, &client, t.as_str(), &mut rtts),
@@ -390,6 +403,10 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
     // commands are added later.
     if s.read_only && !READ_ONLY_COMMANDS.contains(&cmd) {
         return;
+    }
+    // Clicked, typed, scrolled, or in front again: this page is in use now.
+    if matches!(cmd, "b" | "k" | "t" | "s" | "sp") || t == "v,1" {
+        *c.used.lock() = Instant::now();
     }
     let input = |ev| send_input(&s.hub, c, ev);
     let mut it = rest.split(',');
@@ -589,6 +606,7 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
         }
         "v" => {
             let on = rest == "1";
+            s.hub.replace(c);
             c.video.store(on, Ordering::Relaxed);
             if on {
                 c.inflight.lock().clear();

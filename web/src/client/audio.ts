@@ -3,7 +3,27 @@
 import type { App } from './app';
 import { withVersion } from './app';
 
+/** Seconds of silence after which other apps may be heard along again. */
+const QUIET = 10;
+
+/** iPhones (navigator.audioSession) take a page's sound for an extra, which the switch at
+ * their side silences, unless it says that it is playing media. */
+interface AudioSession {
+	type: 'auto' | 'playback';
+}
+
+export type Audio = ReturnType<typeof createAudio>;
+
 export function createAudio(app: App) {
+	const { audioSession } = navigator as { audioSession?: AudioSession };
+	let quiet = QUIET;
+	let recording = false;
+	/** Media stops the music of other apps, so only while there is something to hear. */
+	function setType() {
+		const type = quiet < QUIET && !recording ? 'playback' : 'auto';
+		if (audioSession && audioSession.type !== type) audioSession.type = type;
+	}
+
 	let started = false;
 	let ac: AudioContext | null = null;
 
@@ -52,5 +72,17 @@ export function createAudio(app: App) {
 	document.addEventListener('visibilitychange', () => {
 		if (!document.hidden) void start();
 	});
-	return { start };
+	return {
+		start,
+		/** Once a second: whether there was any sound. */
+		heard(any: boolean) {
+			quiet = any ? 0 : quiet + 1;
+			setType();
+		},
+		/** The microphone doesn't open while the page is playing media. */
+		recording(on: boolean) {
+			recording = on;
+			setType();
+		},
+	};
 }

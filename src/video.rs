@@ -17,7 +17,8 @@ pub struct VideoConfig {
     #[cfg(target_os = "macos")]
     pub enable_resize: bool,
     pub fps: u32,
-    pub preset: String,
+    /// `None`: whichever fits the size of the screen.
+    pub preset: Option<String>,
     pub threads: u32,
     pub convert_threads: usize,
     pub crf: f32,
@@ -184,12 +185,14 @@ fn build(cfg: &VideoConfig, hub: &Arc<Hub>) -> Result<Pipeline, String> {
     hub.width.store(w, Ordering::Relaxed);
     hub.height.store(h, Ordering::Relaxed);
     hub.activity.reset(w, h);
+    let preset = cfg.preset.as_deref();
+    let preset = preset.unwrap_or_else(|| crate::encoder::preset(w, h));
     log::info!(
         "capturing {}x{} @ {} fps, preset {} threads {}",
         w,
         h,
         cfg.fps,
-        cfg.preset,
+        preset,
         cfg.threads
     );
 
@@ -207,7 +210,7 @@ fn build(cfg: &VideoConfig, hub: &Arc<Hub>) -> Result<Pipeline, String> {
             width: w,
             height: sh,
             fps: cfg.fps,
-            preset: cfg.preset.clone(),
+            preset: preset.into(),
             threads: fixed,
             crf: cfg.crf,
             max_kbps: cfg.max_kbps,
@@ -780,7 +783,9 @@ fn capture_loop(
         hub.stats.captured.fetch_add(1, Ordering::Relaxed);
 
         let mut refine = None;
-        let paintover = if is_motion {
+        let paintover = if is_motion || want_key {
+            // A keyframe is coarse (see KEY_CRF), so it needs sharpening like motion does,
+            // also when nothing on the screen moves after it.
             last_motion = Instant::now();
             paintover_left = cfg.paintover_burst;
             // Piggyback sharpening of blocks that have gone still on this frame.
@@ -797,7 +802,7 @@ fn capture_loop(
             for c in &clients {
                 c.needs_keyframe.store(false, Ordering::Relaxed);
             }
-            // A keyframe is squeezed into the rate cap; sharpen all of it once still.
+            // Sharpen all of a keyframe once still.
             refiner.mark_all();
         }
         let frame_paintover = paintover && refine.is_none();
@@ -998,6 +1003,9 @@ impl ThreadGovernor {
 /// paint-overs. VBV still raises the QP when the link is short.
 #[derive(Default)]
 struct MotionQuality {
+    /// Bits per changed macroblock (at the configured CRF) under which motion counts as
+    /// cheap, like a dragged window or a scrolled page, unlike video and new content.
+    cheap: f32,
     /// QP steps x264's complexity estimate adds to the next frame (negative for simple
     /// ones). x264 blurs it over the frames it encodes, paint-overs included, so each
     /// frame's is a good guess at the next one's.
@@ -1013,15 +1021,19 @@ struct MotionQuality {
 /// Most QP steps taken off a motion frame's CRF.
 const MAX_MOTION_EXCESS: f32 = 12.0;
 
-/// Bits per changed macroblock (at the configured CRF) under which motion counts as
-/// cheap: a dragged window or a scrolled page costs 10-30, video and new content 50 and
-/// more.
-const CHEAP_MB_BITS: f32 = 40.0;
-
 impl MotionQuality {
+    fn new(preset: &str) -> Self {
+        MotionQuality {
+            // Of a phone's screen, a scrolled page costs 5-15 and detailed video 20 and
+            // more; `ultrafast` takes twice that.
+            cheap: if preset == "ultrafast" { 40.0 } else { 20.0 },
+            ..Default::default()
+        }
+    }
+
     /// The CRF to encode a motion frame with, for the configured `crf`.
     fn crf(&mut self, crf: f32) -> f32 {
-        let want = if self.mb_bits_log2 < CHEAP_MB_BITS.log2() {
+        let want = if self.mb_bits_log2 < self.cheap.log2() {
             self.complexity.clamp(0.0, MAX_MOTION_EXCESS)
         } else {
             0.0
@@ -1097,7 +1109,7 @@ fn stripe_worker(
         fit: CostFit::default(),
         predicted_ms: 0.0,
     };
-    let mut motion = MotionQuality::default();
+    let mut motion = MotionQuality::new(&s.cfg.preset);
     while let Ok(job) = rx.recv() {
         let buf = unsafe { &*job.buf.0 };
         let is_motion = !job.force_idr && !job.paintover;
@@ -1151,7 +1163,7 @@ fn stripe_worker(
             &planes,
             job.ts,
             job.force_idr,
-            None,
+            job.force_idr.then(|| key_qp(job.crf)),
             info.as_deref_mut(),
             &mut out,
         );
@@ -1183,7 +1195,7 @@ fn stripe_worker(
                         // A fresh encoder opens with an IDR on its next frame, and
                         // its rate control starts over.
                         s.enc = e;
-                        motion = MotionQuality::default();
+                        motion = MotionQuality::new(&s.cfg.preset);
                         s.applied_kbps = 0;
                         gov.threads = t;
                         gov.heavy = 0;
@@ -1202,6 +1214,16 @@ fn stripe_worker(
                     crf: job.crf,
                 });
                 motion.note(&e, crf, size);
+                if debug {
+                    log::info!(
+                        "motion {is_motion} key {} crf {crf} qp {:?} changed {changed}/{stripe_mbs} \
+                         complexity {:.1} bits/mb {:.0}",
+                        e.keyframe,
+                        e.qp,
+                        motion.complexity,
+                        motion.mb_bits_log2.exp2()
+                    );
+                }
                 (out.len() > HDR).then_some((e.keyframe, out))
             }
             Err(e) => {
@@ -1213,6 +1235,17 @@ fn stripe_worker(
             return;
         }
     }
+}
+
+/// QP steps above the configured CRF for keyframes. A whole screen of text is 2-3 times
+/// smaller with them and still readable, so a new viewer sees it sooner; paint-overs
+/// sharpen it right after.
+const KEY_STEPS: f32 = 9.0;
+
+/// The QP of a keyframe, for the configured `crf`. A fixed one: x264 derives the QP from
+/// the frames before, and after a still screen it would spend several times the bits.
+fn key_qp(crf: f32) -> i32 {
+    (crf + KEY_STEPS).min(40.0).max(crf) as i32
 }
 
 fn encode_loop(
@@ -1461,6 +1494,7 @@ mod tests {
 
     const W: usize = 1280;
     const H: usize = 768;
+    const PRESET: &str = "superfast";
 
     /// What the screen shows in a test sequence.
     #[derive(Clone, Copy)]
@@ -1531,13 +1565,13 @@ mod tests {
                     width: W as u32,
                     height: H as u32,
                     fps: 60,
-                    preset: "ultrafast".into(),
+                    preset: PRESET.into(),
                     threads: 1,
                     crf,
                     max_kbps,
                 })
                 .unwrap(),
-                motion: MotionQuality::default(),
+                motion: MotionQuality::new(PRESET),
                 correct,
                 crf,
                 max_kbps,

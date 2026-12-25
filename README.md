@@ -156,7 +156,7 @@ for smooth scrolling. voxl accepts selkies' command-line flags; other selkies fl
 | `--basic-auth-password`                                        | `VOXL_PASSWORD`, else made up      | the password                                                                                                      |
 | `--basic-auth-user`                                            | any                                | the user name a browser's sign-in has to give                                                                     |
 | `--framerate`                                                  | `60`                               | max frames per second (`60-60` style ranges accepted)                                                             |
-| `--preset`                                                     | `ultrafast`                        | x264 preset                                                                                                       |
+| `--preset`                                                     | `superfast`; `ultrafast` if large  | x264 preset                                                                                                       |
 | `--encoder-threads`                                            | `min(4, ncpu/4)`                   | x264 sliced threads                                                                                               |
 | `--crf`                                                        | `24`                               | base quality                                                                                                      |
 | `--max-kbps` / `--video-bitrate`                               | `30000`                            | adaptive bitrate ceiling                                                                                          |
@@ -382,6 +382,11 @@ HTTPS pages and on localhost. To watch from another machine, start voxl with `--
 `tailscale serve`) and name its host with `--allowed-hosts`, or forward the port over
 SSH and open `localhost`.
 
+**Why does an icon on the desktop do nothing when clicked?** If it belongs to a snap, such
+as Ubuntu's Chromium, or to a web app installed from one, the program probably isn't
+allowed to open a window. See
+[Desktop icons of snap programs and web apps do nothing](docs/desktop-icons-do-nothing.md).
+
 **Is it safe to expose?** voxl asks for a password by default but serves plain HTTP
 unless `--tls` or `--tls-cert` is given, so serve it over HTTPS away from localhost. See
 [SECURITY.md](SECURITY.md).
@@ -403,6 +408,11 @@ on the desktop.
 A tap in a text field brings the keyboard up (on Linux desktops), and holding its space bar
 moves the desktop's text cursor on iPhones.
 The toolbar's buttons are in the sheet of the round button that floats at the side.
+Opened from the home screen, the page comes from the device itself and connects at once;
+a newer one on the server replaces it. The first picture is a coarse one, made sharp as
+soon as the screen is still.
+With the desktop open on several devices, the sound comes from the one used last; of
+several windows in one browser, only the one in front stays connected.
 Its trackpad button switches to trackpad mode, which works like a laptop's
 trackpad: one finger moves a cursor from where it is (farther the faster it moves), a
 tap clicks and a two-finger tap right clicks where the cursor is, and press and hold,

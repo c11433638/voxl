@@ -2,14 +2,14 @@
 import { Bin, cmd } from '../protocol';
 import type { App } from './app';
 import { el, withVersion } from './app';
+import type { Audio } from './audio';
 import { notice } from './notice';
 
 const RATE = 48000;
 /** How long the microphone waits for a broken connection to come back. */
 const RECONNECT_MS = 30_000;
 
-/** `resumeSound`: iPhones interrupt the sound when the microphone goes on or off. */
-export function createMic(app: App, resumeSound: () => void) {
+export function createMic(app: App, sound: Audio) {
 	const btn = el<HTMLButtonElement>('mic-btn');
 	let on = false;
 	let starting = false;
@@ -106,6 +106,7 @@ export function createMic(app: App, resumeSound: () => void) {
 		// Its permission question may still be open.
 		if (starting) return;
 		starting = true;
+		sound.recording(true);
 		btn.classList.remove('err');
 		try {
 			stream = await navigator.mediaDevices.getUserMedia({
@@ -148,7 +149,8 @@ export function createMic(app: App, resumeSound: () => void) {
 			if (app.tools.classList.contains('touch')) notice(`${btn.title}。`);
 		}
 		starting = false;
-		resumeSound();
+		// iPhones interrupt the sound when the microphone goes on or off.
+		void sound.start();
 		show();
 	}
 
@@ -167,7 +169,8 @@ export function createMic(app: App, resumeSound: () => void) {
 		stream = null;
 		ctx = null;
 		enc = null;
-		if (live) resumeSound();
+		sound.recording(false);
+		if (live) void sound.start();
 		show();
 	}
 

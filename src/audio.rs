@@ -115,10 +115,16 @@ pub fn spawn(device: String, bitrate: i32, hub: Arc<Hub>) {
                     continue;
                 }
                 log::info!("audio capture started");
-                let send = |b: Bytes| {
+                // An empty message says that the silence is meant.
+                let silence = || Bytes::from_static(&[0x02]);
+                let mut listener = None;
+                let mut send = |b: Bytes| {
+                    let before = std::mem::replace(&mut listener, hub.listener());
                     for c in hub.clients.lock().iter() {
-                        if c.audio.load(Ordering::Relaxed) {
+                        if Some(c.id) == listener {
                             c.send(Out::Bin(b.clone()));
+                        } else if Some(c.id) == before {
+                            c.send(Out::Bin(silence()));
                         }
                     }
                 };
@@ -146,9 +152,8 @@ pub fn spawn(device: String, bitrate: i32, hub: Arc<Hub>) {
                         }
                     }
                     if pcm.iter().all(|&s| s == 0) {
-                        // An empty message says that the silence is meant.
                         if !std::mem::replace(&mut silent, true) {
-                            send(Bytes::from_static(&[0x02]));
+                            send(silence());
                         }
                         continue;
                     }

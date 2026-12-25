@@ -13,6 +13,20 @@ mod ffi {
 use std::ffi::CString;
 use std::ptr;
 
+/// The x264 preset for a screen of that size, unless one was chosen. `ultrafast` leaves out CABAC, adaptive quantization, half-pixel
+/// motion and deblocking: on a phone-sized screen it needs 1.5 times the bits of this one
+/// for scrolled text and nearly 3 times for video. It takes a third less CPU when the whole
+/// screen changes and half when little does.
+/// So large screens, whose viewers are computers, keep to `ultrafast`: there the time counts
+/// more than the bits.
+pub fn preset(width: u32, height: u32) -> &'static str {
+    if width * height > 1280 * 1024 {
+        "ultrafast"
+    } else {
+        "superfast"
+    }
+}
+
 #[derive(Clone)]
 pub struct EncoderConfig {
     pub width: u32,
@@ -84,7 +98,7 @@ impl Encoder {
             param.rc.i_rc_method = ffi::X264_RC_CRF as i32;
             param.rc.f_rf_constant = cfg.crf;
             param.rc.i_lookahead = 0;
-            // ultrafast's diamond search only follows motion of a few pixels, so a dragged
+            // The fast presets' diamond search only follows motion of a few pixels, so a dragged
             // window or a fast scroll would be coded as new pixels every frame. UMH finds
             // those shifts (a third of the bits for a window drag) for about the same CPU.
             param.analyse.i_me_method = ffi::X264_ME_UMH as i32;
@@ -264,7 +278,7 @@ mod bench {
                 width: w as u32,
                 height: h as u32,
                 fps: 60,
-                preset: "ultrafast".into(),
+                preset: preset(w as u32, h as u32).into(),
                 threads,
                 crf: 24.0,
                 max_kbps: 30000,

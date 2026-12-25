@@ -1,6 +1,7 @@
 // The home screen icon: any picture, moved and scaled in a square. The server keeps it
 // (src/icon.rs) and gives it to every browser that installs the page from then on.
 import { installed } from './app';
+import { dropPage, keepPage } from './kept';
 import { notice } from './notice';
 
 /** What the server wants: for the tab, iPhones, and other systems. */
@@ -36,6 +37,7 @@ async function save(method: 'POST' | 'DELETE', body?: string) {
 	});
 	if (!r.ok) throw new Error(await r.text());
 	relink(await r.text());
+	void dropPage().then(keepPage);
 	const phone = matchMedia('(pointer: coarse)').matches;
 	const again = installed ? '用 Safari 打开这个网址,点' : '点';
 	notice(

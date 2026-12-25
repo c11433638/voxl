@@ -13,6 +13,7 @@ import { createCursor } from './cursor';
 import { createFiles } from './files';
 import { setupKeyboard } from './keyboard';
 import { setupHome } from './home';
+import { keepPage } from './kept';
 import { createMic } from './mic';
 import { setupPull } from './pull';
 import { createPush } from './push';
@@ -69,6 +70,8 @@ function main() {
 	const wsUrl = new URL('ws', location.href);
 	wsUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 	wsUrl.search = location.search;
+	// Both of the page's connections (worker.ts) carry it, so the server knows them as one.
+	wsUrl.searchParams.set('page', Math.random().toString(36).slice(2));
 	const worker = new Worker(withVersion('worker.js' + location.search));
 	const post = (m: ToWorker, transfer: Transferable[] = []) =>
 		worker.postMessage(m, transfer);
@@ -133,7 +136,7 @@ function main() {
 	const selection = setupSelection(app, keyboard, clipboard);
 	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
 	const files = createFiles(app);
-	const mic = createMic(app, () => void audio.start());
+	const mic = createMic(app, audio);
 	const awake = createAwake();
 	const autoKeyboard = setupAutoKeyboard(app);
 	const swipes = setupBack(app, [
@@ -198,6 +201,7 @@ function main() {
 				settings.setSize(m.w, m.h);
 				settings.setTuning(app.readOnly ? undefined : m.tuning, m.audio);
 				statusEl.style.display = 'none';
+				void keepPage();
 				break;
 			case 'status':
 				if (m.s === 'closed') {
@@ -244,6 +248,7 @@ function main() {
 				window.fps = Math.round(m.fps);
 				window.voxlStats = m;
 				awake.seen(m.fps, m.sound);
+				audio.heard(m.sound > 0);
 				if (params.has('stats')) {
 					statsEl.style.display = 'block';
 					statsEl.textContent =

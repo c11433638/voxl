@@ -175,10 +175,7 @@ async fn serve(a: HashMap<String, String>) {
         #[cfg(target_os = "macos")]
         enable_resize: truthy(a.get("enable-resize"), false) && !truthy(a.get("read-only"), false),
         fps: range_max(a.get("framerate"), 60.0) as u32,
-        preset: a
-            .get("preset")
-            .cloned()
-            .unwrap_or_else(|| "ultrafast".into()),
+        preset: a.get("preset").cloned(),
         // Four sliced threads: lower latency than one, and x264's slicing overhead grows
         // with thread count, so more threads only add CPU (measured on 2560x1600).
         threads: a
