@@ -425,13 +425,15 @@
 			#kb-btn,
 			#tp-btn,
 			#files-btn,
-			#mic-btn {
+			#mic-btn,
+			#watch-btn {
 				display: none !important;
 			}
 			#tools.touch #kb-btn,
 			#tools.touch #tp-btn,
 			#tools.files #files-btn,
-			#tools.mic #mic-btn {
+			#tools.mic #mic-btn,
+			#tools.watch #watch-btn {
 				display: inline-grid !important;
 			}
 			/* Read-only: nothing on the desktop accepts what the keyboard or trackpad would send. */
@@ -939,6 +941,7 @@
 			.notice button,
 			#edit-keys button,
 			#paused button,
+			#watching button,
 			.f-ask button,
 			.f-cancel,
 			.f-trash {
@@ -1019,7 +1022,8 @@
 			#settings button[hidden],
 			#logins[hidden],
 			#edit-keys[hidden],
-			#paused[hidden] {
+			#paused[hidden],
+			#watching[hidden] {
 				display: none;
 			}
 			#edit-keys {
@@ -1438,7 +1442,17 @@
 				font: inherit;
 				cursor: pointer;
 			}
-			#paused {
+			#watching video {
+				width: 100vw;
+				max-height: 70vh;
+				background: #000;
+			}
+			#watching div {
+				display: flex;
+				gap: 12px;
+			}
+			#paused,
+			#watching {
 				position: fixed;
 				inset: 0;
 				z-index: 8;
@@ -1604,6 +1618,22 @@
 				><svg class="i off" viewBox="0 0 24 24" fill="none">
 					<path
 						d="M12 21V19M12 19C8.32179 19 6.14683 16.7451 5.01434 15M12 19C14.2282 19 15.9048 18.1725 17.1321 17.1321M9.51896 3.86222C10.2008 3.32235 11.0628 3 12 3C14.2092 3 16 4.79086 16 7V10.3433M3 3L8.00001 8.00001M8.00001 8.00001V11C8.00001 13.2091 9.79087 15 12 15C12.8492 15 13.6365 14.7354 14.2841 14.2841M8.00001 8.00001L14.2841 14.2841M14.2841 14.2841L17.1321 17.1321M17.1321 17.1321L21 21"
+						stroke="currentColor"
+						stroke-width="2"
+						stroke-linecap="round"
+						stroke-linejoin="round" />
+				</svg>
+			</button>
+			<button
+				id="watch-btn"
+				class="ib"
+				data-label="播放器"
+				type="button"
+				title="用手机的播放器看桌面上的视频"
+				aria-label="用手机的播放器看视频">
+				<svg class="i" viewBox="0 0 24 24" fill="none">
+					<path
+						d="M5 4H19C20.1046 4 21 4.89543 21 6V18C21 19.1046 20.1046 20 19 20H5C3.89543 20 3 19.1046 3 18V6C3 4.89543 3.89543 4 5 4ZM10 8.5V15.5L16 12L10 8.5Z"
 						stroke="currentColor"
 						stroke-width="2"
 						stroke-linecap="round"

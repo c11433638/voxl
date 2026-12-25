@@ -297,6 +297,8 @@ pub struct Hub {
     pub snapshots: Mutex<Vec<tokio::sync::oneshot::Sender<Arc<crate::record::Snapshot>>>>,
     /// When each part of the screen last changed (`/wait`).
     pub activity: crate::wait::Activity,
+    /// A phone shows a video of the desktop in its own player (watch.rs).
+    pub watching: AtomicBool,
 }
 
 impl Hub {
@@ -326,6 +328,7 @@ impl Hub {
             hello_extra: Mutex::new(serde_json::Map::new()),
             snapshots: Mutex::new(Vec::new()),
             activity: Default::default(),
+            watching: AtomicBool::new(false),
         })
     }
 

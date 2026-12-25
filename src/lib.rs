@@ -10,6 +10,8 @@ mod audio;
 #[cfg(target_os = "linux")]
 mod away;
 #[cfg(target_os = "linux")]
+mod browser;
+#[cfg(target_os = "linux")]
 mod capture;
 mod convert;
 #[cfg(target_os = "linux")]
@@ -37,8 +39,10 @@ mod login;
 mod logins;
 #[cfg(target_os = "macos")]
 mod mac;
+mod media;
 mod mic;
 mod mp4;
+mod original;
 mod page;
 #[cfg(target_os = "linux")]
 mod phone;
@@ -56,6 +60,8 @@ mod tls;
 mod tuning;
 mod video;
 mod wait;
+#[cfg(target_os = "linux")]
+mod watch;
 #[cfg(windows)]
 mod win;
 #[cfg(target_os = "linux")]
@@ -397,6 +403,10 @@ async fn serve(a: HashMap<String, String>) {
     let away_display = display.clone();
     #[cfg(target_os = "linux")]
     let home_display = display.clone();
+    #[cfg(target_os = "linux")]
+    let watch_display = display.clone();
+    #[cfg(target_os = "linux")]
+    let phone = (phone_resize && resize_on).then(|| phone::Phone::new(phone_display));
     let state = server::AppState {
         hub: hub.clone(),
         audio: audio_on,
@@ -407,7 +417,7 @@ async fn serve(a: HashMap<String, String>) {
         mic,
         resize: enable_resize && !read_only,
         #[cfg(target_os = "linux")]
-        phone: (phone_resize && resize_on).then(|| phone::Phone::new(phone_display)),
+        phone: phone.clone(),
         read_only,
         // GET /screenshot, /record; --max-record-seconds caps a recording's length.
         recorder: record::Recorder::new(
@@ -446,6 +456,20 @@ async fn serve(a: HashMap<String, String>) {
     if !read_only {
         hub.hello_extra.lock().insert("home".into(), true.into());
         app = app.merge(home::router(home_display));
+    }
+    // Videos in the phone's own player (see watch.rs).
+    #[cfg(target_os = "linux")]
+    if !read_only && watch::possible() {
+        let source = a.get("audio-device-name").map_or("output.monitor", |d| d);
+        let sound = audio_on.then(|| source.to_string());
+        hub.hello_extra.lock().insert("watch".into(), true.into());
+        app = app.merge(watch::router(
+            hub.clone(),
+            browser::Browser::spawn(),
+            watch_display,
+            sound,
+            phone,
+        ));
     }
     if let Some((l, _)) = &login {
         app = app.layer(axum::middleware::from_fn_with_state(

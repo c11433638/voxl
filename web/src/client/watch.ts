@@ -1,0 +1,326 @@
+// Videos of the desktop in the iPhone's own player: the server makes a live stream of the
+// part of the screen where one plays (src/watch.rs), a few seconds behind. Meanwhile the
+// page itself takes neither pictures nor sound.
+//
+// iPhones open their player on the whole screen only within a tap, and only for a video
+// that is there already. The stream takes some seconds to begin, so the player opens with a
+// short clip (waiting.ts), which the stream then takes the place of.
+//
+// When the server knows how long the video is, the stream has all of it, and the player its
+// usual bar: the desktop's video goes where the player goes.
+import type { App } from './app';
+import { el } from './app';
+import { notice } from './notice';
+import { WAITING } from './waiting';
+
+/** What iPhones add to videos. */
+interface PhoneVideo extends HTMLVideoElement {
+	webkitDisplayingFullscreen?: boolean;
+	webkitEnterFullscreen?(): void;
+	webkitExitFullscreen?(): void;
+	webkitPresentationMode?: 'inline' | 'fullscreen' | 'picture-in-picture';
+}
+
+/** The server ends a stream that nobody asks for, as while the player is paused; and it
+ * knows when the desktop went on to another video. */
+const STAY_MS = 5_000;
+/** A player that can't get on with a whole video by then gets a live stream of it. */
+const START_MS = 15_000;
+/** So close to its end, a video is played out before the next one (seconds). */
+const REST = 10;
+/** By then the player is on the whole screen, if the phone lets it. */
+const OPEN_MS = 1500;
+/** The player gets nothing else to do while it opens. */
+const OPENING_MS = 500;
+/** What ends the whole screen so soon after the stream came is that, and no finger. */
+const SWAP_MS = 1500;
+
+/** The server's answer to `stay`. */
+interface Still {
+	/** The desktop went on to another video. */
+	changed: boolean;
+	playing: boolean;
+}
+
+const HLS = 'application/vnd.apple.mpegurl';
+
+const token = () =>
+	Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+		b.toString(16).padStart(2, '0')
+	).join('');
+
+const ask = (what: 'start' | 'stay' | 'stop' | 'note', body: string) =>
+	fetch(`watch/${what}${location.search}`, {
+		method: 'POST',
+		body,
+		keepalive: true,
+	});
+
+function control(label: string, tapped: () => void) {
+	const b = document.createElement('button');
+	b.type = 'button';
+	b.textContent = label;
+	b.addEventListener('click', tapped);
+	return b;
+}
+
+/** `changed` hears whether the page is to show pictures, and to play sound. */
+export function createWatch(
+	app: App,
+	changed: (pictures: boolean, sound: boolean) => void
+) {
+	const button = el<HTMLButtonElement>('watch-btn');
+	/** One for all streams: a video keeps what a tap has allowed it. */
+	const video: PhoneVideo = document.createElement('video');
+	video.controls = true;
+	let end: (() => void) | null = null;
+
+	const over = document.createElement('div');
+	over.id = 'watching';
+	over.hidden = true;
+	const text = document.createElement('p');
+	const whole = control('全屏播放', () => {
+		if (video.paused) void video.play().catch(() => {});
+		enter('button');
+	});
+	const back = control('回到桌面', () => end?.());
+	const row = document.createElement('div');
+	row.append(whole, back);
+	over.append(video, text, row);
+	document.body.append(over);
+
+	const isWhole = () =>
+		!!video.webkitDisplayingFullscreen || document.fullscreenElement === video;
+	const isSmall = () => video.webkitPresentationMode === 'picture-in-picture';
+
+	/** For the server's log: nobody sees a phone's console. */
+	const note = (what: string) => {
+		console.info('[voxl] watch', what);
+		void ask('note', what).catch(() => {});
+	};
+
+	const state = () => {
+		const {
+			buffered: b,
+			currentTime: t,
+			videoWidth: w,
+			videoHeight: h,
+		} = video;
+		const more = b.length ? b.end(b.length - 1) - t : 0;
+		return `${w}x${h}, at ${t.toFixed(0)} s, ${more.toFixed(0)} s in hand, ready ${video.readyState}, network ${video.networkState}`;
+	};
+
+	function enter(when: string) {
+		if (isWhole()) return;
+		try {
+			video.webkitEnterFullscreen?.();
+		} catch (err) {
+			const { name } = err as Error;
+			note(`not on the whole screen (${when}): ${name}, ${state()}`);
+		}
+	}
+
+	/** Has the clip ready, for `begin` to open the player with. */
+	function prepare() {
+		if (end || video.src === WAITING) return;
+		video.preload = 'auto';
+		video.src = WAITING;
+		video.load();
+	}
+
+	/** Has to be called in a tap. */
+	function begin() {
+		end?.();
+		prepare();
+		const events = new AbortController();
+		const { signal } = events;
+		const tapped = performance.now();
+		const seconds = () => ((performance.now() - tapped) / 1000).toFixed(1);
+		let of = '';
+		/** The stream has taken the clip's place, and plays. */
+		let streaming = false;
+		let since = 0;
+		let live = false;
+		/** Where a whole video begins (seconds); null in a live stream. */
+		let from: number | null = null;
+		end = () => {
+			const at =
+				live && from !== null ? ` ${video.currentTime.toFixed(1)}` : '';
+			end = null;
+			events.abort();
+			clearInterval(stay);
+			if (isWhole()) video.webkitExitFullscreen?.();
+			video.pause();
+			video.removeAttribute('src');
+			video.load();
+			over.hidden = true;
+			void ask('stop', of + at).catch(() => {});
+			changed(true, true);
+		};
+		const failed = (why: unknown) => {
+			if (signal.aborted) return;
+			note(`failed: ${String(why)}, ${state()}`);
+			end?.();
+			notice('没能用手机播放器打开。请先让视频在桌面上播放,再试一次。', 8000);
+		};
+		const on = (name: string, heard: () => void) =>
+			video.addEventListener(name, heard, { signal });
+		const play = () =>
+			void video.play().catch((err: unknown) => {
+				const { name } = err as Error;
+				if (name === 'NotAllowedError') note('not allowed to play');
+				else if (name !== 'AbortError' && streaming) failed(err);
+			});
+
+		const opened = new Promise<void>((done) => {
+			const soon = () => setTimeout(done, OPENING_MS);
+			on('webkitbeginfullscreen', soon);
+			on('fullscreenchange', soon);
+			// Not every one opens.
+			setTimeout(soon, OPENING_MS);
+		});
+		/** Has the server make a stream of what plays now, and the player take it. */
+		const open = async (how = '') => {
+			const mine = token();
+			const list = `watch/${mine}/live.m3u8`;
+			of = mine;
+			live = false;
+			from = null;
+			try {
+				const answers = Promise.all([
+					ask('start', mine + how),
+					// Answered once there is enough to play.
+					fetch(list, { signal }),
+				]);
+				answers.catch(() => {});
+				await opened;
+				if (signal.aborted || of !== mine) return;
+				// The player waits by itself for the list, which saves a round trip.
+				streaming = true;
+				since = performance.now();
+				video.src = list;
+				play();
+				const [started, r] = await answers;
+				const answer = await r.text();
+				const at = /TIME-OFFSET=([\d.]+)/.exec(answer);
+				if (signal.aborted || of !== mine) return;
+				if (!started.ok || !r.ok)
+					return failed(`${started.status} ${r.status}`);
+				from = at && Number(at[1]);
+			} catch (err) {
+				if (of === mine) failed(err);
+				return;
+			}
+			setTimeout(() => {
+				if (!signal.aborted && of === mine && !live) stuck('does not start');
+			}, START_MS);
+		};
+		const stuck = (why: string) => {
+			if (from === null) return failed(why);
+			note(`live instead: ${why}, ${state()}`);
+			void open(' live');
+		};
+		/** Goes on with what the desktop plays now, if that is something else. */
+		const follow = async () => {
+			const mine = of;
+			const r = await ask('stay', mine);
+			const still = r.ok && ((await r.json()) as Still);
+			if (signal.aborted || of !== mine || !live) return;
+			if (!still) end?.();
+			else if (still.changed) {
+				const rest = video.duration - video.currentTime;
+				if (video.ended || rest > REST) void open();
+			} else if (video.ended && still.playing) {
+				// It is one that repeats.
+				video.currentTime = 0;
+				play();
+			}
+		};
+		const stay = setInterval(() => void follow().catch(() => {}), STAY_MS);
+
+		const mode = () => {
+			// In a small window over the desktop, which goes on below it.
+			over.hidden = isSmall();
+			changed(isSmall(), false);
+			whole.hidden = isWhole();
+		};
+		const left = () => {
+			const swapping = streaming && performance.now() - since < SWAP_MS;
+			// The small window begins with this as well.
+			setTimeout(() => {
+				if (signal.aborted) return;
+				mode();
+				if (isSmall() || isWhole()) return;
+				// Put away by hand, unless the change to the stream did it.
+				if (swapping) note('left the whole screen for the stream');
+				else end?.();
+			}, 300);
+		};
+		on('webkitbeginfullscreen', () => {
+			note(
+				`opened after ${seconds()} s with the ${streaming ? 'stream' : 'clip'}`
+			);
+			mode();
+		});
+		on('webkitendfullscreen', left);
+		on('webkitpresentationmodechanged', () =>
+			video.webkitPresentationMode === 'inline' ? left() : mode()
+		);
+		on('fullscreenchange', () => (isWhole() ? mode() : left()));
+		on('loadedmetadata', () => {
+			enter(streaming ? 'stream' : 'clip');
+			// Most start there by themselves.
+			if (
+				streaming &&
+				from !== null &&
+				Math.abs(video.currentTime - from) > 1.5
+			)
+				video.currentTime = from;
+		});
+		on('playing', () => {
+			if (!streaming || live) return;
+			live = true;
+			const after = seconds();
+			text.textContent = '';
+			enter('playing');
+			setTimeout(() => {
+				if (signal.aborted) return;
+				mode();
+				const how = isWhole() ? 'on the whole screen' : 'within the page';
+				note(`plays ${how} after ${after} s, ${state()}`);
+			}, OPEN_MS);
+		});
+		// Without the clip, the player has to do with the stream.
+		on('error', () => {
+			if (streaming) stuck(`${video.error?.code} ${video.error?.message}`);
+		});
+		on('ended', () => {
+			if (live && from === null) end?.();
+			else void follow().catch(() => {});
+		});
+
+		text.textContent = '正在接上桌面的视频,要等几秒…';
+		over.hidden = false;
+		whole.hidden = true;
+		play();
+		enter('tap');
+		changed(false, false);
+
+		void open();
+	}
+	button.addEventListener('click', begin);
+
+	const able =
+		matchMedia('(pointer: coarse)').matches && !!video.canPlayType(HLS);
+	let can = false;
+	el('home-ball').addEventListener('click', () => can && prepare());
+	return {
+		/** From each hello: whether the server can do this. */
+		setup(server: boolean) {
+			can = server && able && !app.readOnly;
+			app.tools.classList.toggle('watch', can);
+		},
+		/** A phone's player is open, or about to be. */
+		active: () => !!end,
+	};
+}

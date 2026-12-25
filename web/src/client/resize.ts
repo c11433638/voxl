@@ -16,6 +16,8 @@ export function createResize(app: App) {
 	/** Only phones resize the desktop; their windows are too small for one shown 1:1. */
 	let phoneOnly = false;
 	let connected = false;
+	/** The desktop's size is another's business for now. */
+	let held = false;
 	const isPhone =
 		matchMedia('(pointer: coarse)').matches &&
 		Math.min(screen.width, screen.height) <= PHONE_SIDE;
@@ -27,7 +29,7 @@ export function createResize(app: App) {
 	const override = Number(new URLSearchParams(location.search).get('scale'));
 
 	function send() {
-		if (!scale || !window.innerWidth || !window.innerHeight) return;
+		if (held || !scale || !window.innerWidth || !window.innerHeight) return;
 		if (phoneOnly && !isPhone && !prefs.follow) return;
 		if (full.w !== window.innerWidth || (!isPhone && !app.kbd.dataset.soft))
 			full = { w: window.innerWidth, h: window.innerHeight };
@@ -80,6 +82,12 @@ export function createResize(app: App) {
 		},
 		closed() {
 			connected = false;
+		},
+		/** While a video plays in the phone's player, however the phone is held. */
+		hold(on: boolean) {
+			if (held === on) return;
+			held = on;
+			if (!on && connected) claim();
 		},
 	};
 }

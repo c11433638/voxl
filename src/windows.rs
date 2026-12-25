@@ -177,6 +177,13 @@ impl Windows {
         self.sync();
     }
 
+    /// Whether the window in use fills the whole screen, as a video may.
+    pub fn fullscreen(&self) -> bool {
+        let full = self.atom("_NET_WM_STATE_FULLSCREEN");
+        self.active()
+            .is_some_and(|w| self.values(w, "_NET_WM_STATE").contains(&full))
+    }
+
     /// The ordinary application windows, and whether each is maximized.
     pub fn ordinary(&self) -> Vec<(u32, bool)> {
         let normal = self.atom("_NET_WM_WINDOW_TYPE_NORMAL");

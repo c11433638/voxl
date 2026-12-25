@@ -29,6 +29,8 @@ let audioTs = 0;
 let soundWs: WebSocket | null = null;
 let wantVideo = true;
 let wantAudio = false;
+/** The phone plays it another way. */
+let muted = false;
 let wantSocket = true;
 /** When the server last said anything; it does so twice a second at least. */
 let heard = 0;
@@ -195,7 +197,7 @@ setInterval(() => {
 }, 500);
 
 function connectSound() {
-	if (!wantAudio || ws?.readyState !== WebSocket.OPEN) return;
+	if (!wantAudio || muted || ws?.readyState !== WebSocket.OPEN) return;
 	if (soundWs && soundWs.readyState < WebSocket.CLOSING) return;
 	const u = new URL(url);
 	u.searchParams.set('sound', '1');
@@ -543,6 +545,11 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 				}
 				send(cmd.video(m.on));
 			}
+			break;
+		case 'audio':
+			muted = !m.on;
+			if (muted) soundWs?.close();
+			else connectSound();
 			break;
 		case 'connect':
 			wantSocket = m.on;

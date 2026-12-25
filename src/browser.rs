@@ -1,0 +1,467 @@
+//! The desktop's browser, through voxl's extension for it (extension/): which video plays
+//! there, and its file as the page itself gets it. For a phone's own player (watch.rs).
+//!
+//! The extension connects to an address of its own, on this machine only, with a key that
+//! was made up when it was set up (extension/install.py). The browser gets the extension
+//! itself from there too, and ffmpeg the video's file. Without that there is no such
+//! address, and `ask` always fails.
+
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use base64::prelude::{Engine, BASE64_STANDARD};
+use futures_util::{stream, StreamExt};
+use parking_lot::Mutex;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+/// How much of a file is taken from the browser at once, and how many times that together.
+const PART: u64 = 512 << 10;
+const TOGETHER: usize = 3;
+
+#[derive(Default)]
+pub struct Browser {
+    port: u16,
+    key: String,
+    /// What ffmpeg may read, by a name made up for that.
+    lent: Mutex<Option<(String, Lent)>>,
+    /// The extensions that are connected, for one runs in each browser, and their numbers.
+    /// The one whose video is in use comes last.
+    out: Mutex<Vec<(u64, mpsc::UnboundedSender<String>)>>,
+    count: AtomicU64,
+    waiting: Mutex<HashMap<u64, oneshot::Sender<Answer>>>,
+    /// Where the pieces of a video go, by the number of the question for them.
+    pieces: Mutex<Option<(u64, [Option<mpsc::UnboundedSender<Vec<u8>>>; 2])>>,
+    cut: Mutex<Option<f64>>,
+}
+
+enum Lent {
+    /// A file at an address that the browser can read.
+    File(String),
+    /// The pictures and the sound of a video as they come, each for one reader.
+    Pieces([Option<mpsc::UnboundedReceiver<Vec<u8>>>; 2]),
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    id: Option<u64>,
+    #[serde(default)]
+    answer: Value,
+    error: Option<String>,
+    data: Option<String>,
+    piece: Option<Piece>,
+    /// The extension's, when it has just connected.
+    version: Option<String>,
+}
+
+/// What a part of a video in pieces is.
+#[derive(Deserialize)]
+struct Piece {
+    /// 0 for pictures, 1 for sound.
+    track: usize,
+    #[serde(default)]
+    end: bool,
+    /// It ended here (seconds), before the video does, as that goes on in another quality.
+    cut: Option<f64>,
+    /// How the page fares, for the log.
+    note: Option<String>,
+}
+
+/// The video in use in the browser.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Video {
+    /// `file`, `list` (HLS), `pieces` if the page puts it together from those, or `none`.
+    pub kind: String,
+    pub url: Option<String>,
+    /// If `none`, what there is, for the log.
+    pub why: Option<String>,
+    pub at: f64,
+    pub length: f64,
+    pub playing: bool,
+    #[serde(rename = "loop")]
+    pub repeats: bool,
+}
+
+/// Part of a file.
+pub struct Part {
+    pub kind: Option<String>,
+    /// Of the whole file.
+    pub size: u64,
+    /// Where `data` begins, which may be before what was asked for.
+    pub start: u64,
+    pub data: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct Setup {
+    port: u16,
+    key: String,
+}
+
+impl Browser {
+    /// Waits for the extension, if one was set up.
+    pub fn spawn() -> Arc<Self> {
+        let setup = crate::login::state_file("browser.json")
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice::<Setup>(&b).ok())
+            .filter(|s| s.key.len() >= 32);
+        let Some(Setup { port, key }) = setup else {
+            return Arc::default();
+        };
+        let browser = Arc::new(Self {
+            port,
+            key,
+            ..Self::default()
+        });
+        let app = Router::new()
+            .route("/{key}", get(connect))
+            .route("/{key}/{file}", get(package))
+            .with_state(browser.clone());
+        tokio::spawn(async move {
+            let served = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                Ok(listener) => axum::serve(listener, app).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = served {
+                log::warn!("no connection for the browser's extension: {e}");
+            }
+        });
+        browser
+    }
+
+    /// Asks the browser with the video in use.
+    async fn ask(&self, what: Value) -> Result<(Value, Vec<u8>), String> {
+        let out = self.out.lock().last().cloned();
+        let id = self.count.fetch_add(1, Ordering::Relaxed);
+        self.ask_one(out.ok_or("no browser is connected")?.1, what, id)
+            .await
+    }
+
+    async fn ask_one(
+        &self,
+        out: mpsc::UnboundedSender<String>,
+        mut what: Value,
+        id: u64,
+    ) -> Result<(Value, Vec<u8>), String> {
+        what["id"] = id.into();
+        let (tx, rx) = oneshot::channel();
+        self.waiting.lock().insert(id, tx);
+        let answer = match out.send(what.to_string()) {
+            Ok(()) => tokio::time::timeout(PATIENCE, rx).await,
+            Err(_) => {
+                self.waiting.lock().remove(&id);
+                return Err("the browser went away".into());
+            }
+        };
+        self.waiting.lock().remove(&id);
+        match answer {
+            Ok(Ok(Answer { error: Some(e), .. })) => Err(e),
+            Ok(Ok(a)) => {
+                let data = a.data.map(|d| BASE64_STANDARD.decode(d)).transpose();
+                Ok((
+                    a.answer,
+                    data.map_err(|e| e.to_string())?.unwrap_or_default(),
+                ))
+            }
+            _ => Err("the browser doesn't answer".into()),
+        }
+    }
+
+    /// The video that plays, or else the largest one on the page in front.
+    pub async fn video(&self) -> Option<Video> {
+        let all = self.out.lock().clone();
+        let asked = all.into_iter().map(|(n, out)| async move {
+            let id = self.count.fetch_add(1, Ordering::Relaxed);
+            let answer = self.ask_one(out, json!({ "what": "find" }), id).await;
+            Some((n, answer.ok()?.0.as_f64()?))
+        });
+        let found = futures_util::future::join_all(asked).await;
+        // The surest one.
+        let (n, _) = found
+            .into_iter()
+            .flatten()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))?;
+        self.out.lock().sort_by_key(|(m, _)| *m == n);
+        let (video, _) = self.ask(json!({ "what": "place" })).await.ok()?;
+        serde_json::from_value(video).ok()
+    }
+
+    /// Has the pieces of that video come, from a time on and up to another (seconds) until
+    /// `until` says otherwise. Where ffmpeg can read them, and whether there is sound.
+    pub async fn pieces(&self, from: f64, to: f64) -> Result<(String, bool), String> {
+        let (pictures, a) = mpsc::unbounded_channel();
+        let (sound, b) = mpsc::unbounded_channel();
+        let id = self.count.fetch_add(1, Ordering::Relaxed);
+        *self.pieces.lock() = Some((id, [Some(pictures), Some(sound)]));
+        *self.cut.lock() = None;
+        let out = self.out.lock().last().cloned();
+        let what = json!({ "what": "pieces", "from": from, "to": to });
+        let (about, _) = self
+            .ask_one(out.ok_or("no browser is connected")?.1, what, id)
+            .await?;
+        log::info!(
+            "the page has pieces from {from} s on: {}",
+            about["quality"].as_str().unwrap_or("?")
+        );
+        let address = self.lend(Lent::Pieces([Some(a), Some(b)]));
+        Ok((address, about["sound"].as_bool().unwrap_or(false)))
+    }
+
+    /// Where those pieces ended early, if they did: they have to be asked for anew.
+    pub fn cut(&self) -> Option<f64> {
+        *self.cut.lock()
+    }
+
+    pub async fn until(&self, to: f64) {
+        let _ = self.ask(json!({ "what": "until", "to": to })).await;
+    }
+
+    /// Goes to a place in that video, and has it play or pause.
+    pub async fn go(&self, to: Option<f64>, play: bool) {
+        let mut what = json!({ "what": "go", "play": play });
+        if let Some(to) = to {
+            what["to"] = to.into();
+        }
+        let _ = self.ask(what).await;
+    }
+
+    /// A file, or the part of it `from..=to`.
+    pub async fn read(&self, url: &str, part: Option<(u64, u64)>) -> Result<Part, String> {
+        let mut what = json!({ "what": "read", "url": url });
+        if let Some((from, to)) = part {
+            what["from"] = from.into();
+            what["to"] = to.into();
+        }
+        let (about, data) = self.ask(what).await?;
+        let status = about["status"].as_u64().unwrap_or(0);
+        if !(200..300).contains(&status) {
+            return Err(format!("status {status}"));
+        }
+        Ok(Part {
+            kind: about["type"].as_str().map(str::to_string),
+            size: about["size"].as_u64().unwrap_or(0),
+            start: about["start"].as_u64().unwrap_or(0),
+            data,
+        })
+    }
+
+    /// `from..=to` of a file, or less if it ends before. Telegram answers with whole blocks
+    /// around what it is asked for, or with less.
+    pub async fn part(&self, url: &str, from: u64, to: u64) -> Result<Part, String> {
+        let mut all: Option<Part> = None;
+        loop {
+            let at = from + all.as_ref().map_or(0, |a| a.data.len() as u64);
+            let mut part = self.read(url, Some((at, to))).await?;
+            let before = at.checked_sub(part.start).ok_or("another part")? as usize;
+            part.data.drain(..before.min(part.data.len()));
+            part.data.truncate((to + 1 - at) as usize);
+            let more = part.data.len() as u64;
+            let end = at + more >= part.size.min(to + 1);
+            match &mut all {
+                Some(a) => a.data.append(&mut part.data),
+                None => all = Some(part),
+            }
+            if let Some(all) = all.take_if(|_| end) {
+                return Ok(all);
+            }
+            if more == 0 {
+                return Err("nothing more".into());
+            }
+        }
+    }
+
+    /// An address for ffmpeg to read a file at, instead of what was lent before.
+    pub fn lend_file(&self, url: &str) -> String {
+        self.lend(Lent::File(url.into())) + "/file"
+    }
+
+    fn lend(&self, what: Lent) -> String {
+        let name = crate::login::random_password();
+        let address = format!("http://127.0.0.1:{}/{name}", self.port);
+        *self.lent.lock() = Some((name, what));
+        address
+    }
+
+    /// Track `n` of the video whose pieces come.
+    fn track(&self, name: &str, n: usize) -> Option<Response> {
+        let mut lent = self.lent.lock();
+        let (_, lent) = lent
+            .as_mut()
+            .filter(|(own, _)| crate::login::same(own, name))?;
+        let Lent::Pieces(tracks) = lent else {
+            return None;
+        };
+        let rx = tracks.get_mut(n)?.take()?;
+        let body = stream::unfold(rx, |mut rx| async move {
+            let data = rx.recv().await?;
+            Some((Ok::<_, std::convert::Infallible>(data), rx))
+        });
+        let kind = [(header::CONTENT_TYPE, "video/mp4")];
+        Some((kind, Body::from_stream(body)).into_response())
+    }
+
+    /// A file, or what `headers` ask for of it, as it comes.
+    async fn file(self: Arc<Self>, url: String, headers: &HeaderMap) -> Result<Response, String> {
+        let (from, to) = asked(headers).unwrap_or((0, None));
+        let last = |to: Option<u64>| to.unwrap_or(u64::MAX).min(from + PART - 1);
+        let first = self.part(&url, from, last(to)).await?;
+        let size = first.size;
+        if from >= size {
+            let all = [(header::CONTENT_RANGE, format!("bytes */{size}"))];
+            return Ok((StatusCode::RANGE_NOT_SATISFIABLE, all).into_response());
+        }
+        let to = to.unwrap_or(size - 1).min(size - 1);
+        let kind = first.kind.unwrap_or("video/mp4".into());
+        let rest = (from + first.data.len() as u64..=to).step_by(PART as usize);
+        let rest = stream::iter(rest)
+            .map(move |at| {
+                let (browser, url) = (self.clone(), url.clone());
+                async move {
+                    let part = browser.part(&url, at, to.min(at + PART - 1)).await;
+                    part.map(|p| p.data).inspect_err(|e| {
+                        log::warn!("video from the browser, from {at} on: {e}");
+                    })
+                }
+            })
+            .buffered(TOGETHER);
+        let body = stream::iter([Ok(first.data)]).chain(rest);
+        Ok((
+            StatusCode::PARTIAL_CONTENT,
+            [
+                (header::CONTENT_TYPE, kind),
+                (header::ACCEPT_RANGES, "bytes".into()),
+                (header::CONTENT_LENGTH, (to + 1 - from).to_string()),
+                (header::CONTENT_RANGE, format!("bytes {from}-{to}/{size}")),
+            ],
+            Body::from_stream(body),
+        )
+            .into_response())
+    }
+}
+
+/// The part of a file that a request is for.
+pub fn asked(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
+    let range = headers.get(header::RANGE)?.to_str().ok()?;
+    let (from, to) = range.strip_prefix("bytes=")?.split_once('-')?;
+    let to = to.parse().ok();
+    let from = from.parse().ok()?;
+    (to.is_none_or(|to| to >= from)).then_some((from, to))
+}
+
+/// The extension, for the browser to install; or a file for ffmpeg.
+async fn package(
+    State(b): State<Arc<Browser>>,
+    Path((key, file)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let kind = match file.as_str() {
+        "file" => {
+            let url = match b.lent.lock().as_ref() {
+                Some((name, Lent::File(url))) if crate::login::same(name, &key) => url.clone(),
+                _ => return StatusCode::NOT_FOUND.into_response(),
+            };
+            return b.file(url, &headers).await.unwrap_or_else(|e| {
+                log::warn!("video from the browser: {e}");
+                StatusCode::BAD_GATEWAY.into_response()
+            });
+        }
+        "0" | "1" => {
+            let track = b.track(&key, usize::from(file == "1"));
+            return track.unwrap_or(StatusCode::NOT_FOUND.into_response());
+        }
+        "update.xml" => "text/xml",
+        "voxl.crx" => "application/x-chrome-extension",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let path = crate::login::state_file(&format!("extension/{file}"));
+    let bytes = path.and_then(|p| std::fs::read(p).ok());
+    match bytes.filter(|_| crate::login::same(&key, &b.key)) {
+        Some(bytes) => ([(header::CONTENT_TYPE, kind)], bytes).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn connect(
+    State(b): State<Arc<Browser>>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let origin = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok());
+    let ours = origin.is_some_and(|o| o.starts_with("chrome-extension://"));
+    if !ours || !crate::login::same(&key, &b.key) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    ws.on_upgrade(move |socket| async move { b.serve(socket).await })
+}
+
+impl Browser {
+    async fn serve(&self, mut socket: WebSocket) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mine = self.count.fetch_add(1, Ordering::Relaxed);
+        self.out.lock().push((mine, tx));
+        log::info!("the browser's extension is connected");
+        loop {
+            tokio::select! {
+                Some(what) = rx.recv() => {
+                    if socket.send(Message::Text(what.into())).await.is_err() {
+                        break;
+                    }
+                }
+                heard = socket.recv() => match heard {
+                    Some(Ok(Message::Text(t))) => self.heard(&t),
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        }
+        self.out.lock().retain(|(n, _)| *n != mine);
+    }
+
+    fn heard(&self, text: &str) {
+        let Ok(answer) = serde_json::from_str::<Answer>(text) else {
+            return;
+        };
+        if let Some(v) = &answer.version {
+            log::info!("the browser's extension is version {v}");
+        }
+        if let Some(piece) = answer.piece {
+            let mut pieces = self.pieces.lock();
+            let Some((_, tracks)) = pieces.as_mut().filter(|(n, _)| Some(*n) == answer.id) else {
+                return;
+            };
+            if let Some(note) = piece.note {
+                log::info!("the page: {note}");
+                return;
+            }
+            let Some(track) = tracks.get_mut(piece.track) else {
+                return;
+            };
+            let data = answer.data.and_then(|d| BASE64_STANDARD.decode(d).ok());
+            if let (Some(out), Some(data)) = (track.as_ref(), data) {
+                let _ = out.send(data);
+            }
+            if piece.end {
+                // Before ffmpeg hears of it.
+                let mut cut = self.cut.lock();
+                *cut = piece.cut.into_iter().chain(*cut).reduce(f64::min);
+                *track = None;
+            }
+            return;
+        }
+        let waiting = answer.id.and_then(|id| self.waiting.lock().remove(&id));
+        if let Some(w) = waiting {
+            let _ = w.send(answer);
+        }
+    }
+}

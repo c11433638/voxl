@@ -107,6 +107,19 @@ fn send(
     response
 }
 
+/// Something that is different each time.
+#[cfg(target_os = "linux")]
+pub fn fresh(kind: &'static str, headers: &HeaderMap, body: Vec<u8>) -> Response {
+    let kind = [
+        (header::CONTENT_TYPE, kind),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    if !accepts_gzip(headers) {
+        return (kind, body).into_response();
+    }
+    (kind, [(header::CONTENT_ENCODING, "gzip")], zip(&body)).into_response()
+}
+
 /// Whether the browser has just this already.
 fn has(headers: &HeaderMap, tag: &str) -> bool {
     let tags = headers.get(header::IF_NONE_MATCH);

@@ -28,6 +28,7 @@ import { setupSettings } from './settings';
 import { setupSoftKeys } from './softkeys';
 import { setupToolbar } from './toolbar';
 import { createVideo } from './video';
+import { createWatch } from './watch';
 import { createZoom } from './zoom';
 
 /**
@@ -138,6 +139,13 @@ function main() {
 	const files = createFiles(app);
 	const mic = createMic(app, audio);
 	const awake = createAwake();
+	let pictures = true;
+	const watch = createWatch(app, (show, sound) => {
+		pictures = show;
+		updateVisibility();
+		post({ t: 'audio', on: sound });
+		resize.hold(watch.active());
+	});
 	const autoKeyboard = setupAutoKeyboard(app);
 	const swipes = setupBack(app, [
 		home.back,
@@ -156,7 +164,10 @@ function main() {
 	let videoOn: boolean | null = null;
 	function updateVisibility(force = false) {
 		const on =
-			!document.hidden && window.innerWidth > 0 && window.innerHeight > 0;
+			pictures &&
+			!document.hidden &&
+			window.innerWidth > 0 &&
+			window.innerHeight > 0;
 		if (on !== videoOn || force) {
 			videoOn = on;
 			post({ t: 'video', on });
@@ -195,6 +206,7 @@ function main() {
 				resize.setup(m.resize);
 				push.setup(m.push);
 				home.setup(!!m.home);
+				watch.setup(!!m.watch);
 				selection.setup(!!m.home);
 				settings.setReadOnly(app.readOnly);
 				settings.setPush(!!m.push);
@@ -248,7 +260,8 @@ function main() {
 				window.fps = Math.round(m.fps);
 				window.voxlStats = m;
 				awake.seen(m.fps, m.sound);
-				audio.heard(m.sound > 0);
+				// Also while the phone plays it instead, whose player would be silenced too.
+				audio.heard(m.sound > 0 || watch.active());
 				if (params.has('stats')) {
 					statsEl.style.display = 'block';
 					statsEl.textContent =

@@ -408,6 +408,17 @@ on the desktop.
 A tap in a text field brings the keyboard up (on Linux desktops), and holding its space bar
 moves the desktop's text cursor on iPhones.
 The toolbar's buttons are in the sheet of the round button that floats at the side.
+One of them, on Linux desktops with `ffmpeg`, opens the video that is playing on the desktop
+in the iPhone's own player, a few seconds behind: it holds out on uneven networks, can be
+paused, and goes on in a small window. Any website or program will do. A video in full screen
+looks best, since the desktop turns wide for it. Where the desktop's player says how long the
+video is (browsers do, over MPRIS), the phone's has its usual bar: the desktop's video goes
+where one goes on the phone, which takes a few seconds.
+All that is a recording of the screen. With voxl's extension in the desktop's Chromium
+(`python3 extension/install.py`), the phone gets the video itself, from its beginning, and the
+desktop's stays where it is. A playlist, as on X, is passed on in its own quality; a file, as
+in Telegram, and what a page puts together by itself, as YouTube does, are made up to 720p on
+the way. YouTube gives the desktop's browser MP4 only then, which it has up to 1080p.
 Opened from the home screen, the page comes from the device itself and connects at once;
 a newer one on the server replaces it. The first picture is a coarse one, made sharp as
 soon as the screen is still.

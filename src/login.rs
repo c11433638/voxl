@@ -270,7 +270,7 @@ impl Login {
 }
 
 /// Where voxl keeps a file between restarts.
-fn state_file(name: &str) -> Option<PathBuf> {
+pub fn state_file(name: &str) -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")));
@@ -286,7 +286,7 @@ enum Stay {
 }
 
 /// Compares in time that depends only on the lengths, not on where the bytes differ.
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
@@ -301,7 +301,7 @@ fn now() -> u64 {
 }
 
 /// 128 random bits as 32 hex digits.
-fn random_password() -> String {
+pub fn random_password() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("random password");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -511,7 +511,12 @@ pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) ->
             _ => {}
         }
     }
-    if PUBLIC.contains(&req.uri().path()) {
+    // The phone's own player may ask without the cookie; what it asks for has a token.
+    #[cfg(target_os = "linux")]
+    let player = req.method() == Method::GET && crate::watch::is_file(req.uri().path());
+    #[cfg(not(target_os = "linux"))]
+    let player = false;
+    if player || PUBLIC.contains(&req.uri().path()) {
         return next.run(req).await;
     }
     let html = req

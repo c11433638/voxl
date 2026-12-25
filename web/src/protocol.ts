@@ -52,6 +52,8 @@ export interface Hello {
 	push?: string;
 	/** The server lists windows and programs, for phones to switch between. */
 	home?: boolean;
+	/** The server can stream a video of the desktop to a phone's own player. */
+	watch?: boolean;
 	/** macOS: one shared display, selected by its CoreGraphics ID. */
 	displays?: { selected: number; available: { id: number; name: string }[] };
 }
@@ -220,6 +222,8 @@ export type ToWorker =
 	| { t: 'send'; d: string }
 	| { t: 'sendBin'; d: ArrayBuffer }
 	| { t: 'video'; on: boolean }
+	/** Take the desktop's sound, once there is something to play it with. */
+	| { t: 'audio'; on: boolean }
 	/** Connect, or close the socket and stay disconnected. */
 	| { t: 'connect'; on: boolean }
 	| { t: 'audioPort'; port: MessagePort };

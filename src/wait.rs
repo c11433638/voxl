@@ -22,7 +22,7 @@ use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -51,6 +51,42 @@ struct Map {
     last: Mark,
     /// The latest new capture (startup or a resize), which changed everything.
     reset: Mark,
+    /// The latest changes of areas that may be videos.
+    large: VecDeque<(Instant, Area)>,
+}
+
+/// Areas from this size on may be videos, and so many changes are kept, about 4 seconds.
+const LARGE: (u32, u32) = (160, 90);
+const CHANGES: usize = 128;
+/// How far back `moving` looks, and how often the video has to have changed since.
+const LATELY: Duration = Duration::from_secs(3);
+const OFTEN: u32 = 12;
+
+/// A part of the screen, in its pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Area {
+    /// Without the odd pixels at its right and bottom, which H.264 can't have.
+    pub fn even(self) -> Self {
+        Area {
+            w: self.w & !1,
+            h: self.h & !1,
+            ..self
+        }
+    }
+
+    /// The same but for a few pixels, as when a progress bar is drawn along with it.
+    fn near(&self, o: &Area) -> bool {
+        let edges = |a: &Area| [a.x, a.y, a.x + a.w, a.y + a.h];
+        let mut pairs = edges(self).into_iter().zip(edges(o));
+        pairs.all(|(a, b)| a.abs_diff(b) <= 8)
+    }
 }
 
 impl Map {
@@ -88,6 +124,7 @@ impl Default for Activity {
                 blocks: Vec::new(),
                 last: start,
                 reset: start,
+                large: VecDeque::new(),
             }),
             seq: watch::channel(0).0,
         }
@@ -107,6 +144,7 @@ impl Activity {
             blocks: vec![now; cols * (height as usize).div_ceil(16)],
             last: now,
             reset: now,
+            large: VecDeque::new(),
         };
         drop(m);
         self.seq.send_replace(now.0);
@@ -120,6 +158,12 @@ impl Activity {
         let mut any = false;
         for &(x0, y0, x1, y1) in rects {
             let (c0, c1, r0, r1) = m.span(x0, y0, x1, y1);
+            let (x, y) = (x0, y0);
+            let (w, h) = (x1.saturating_sub(x), y1.saturating_sub(y));
+            if w >= LARGE.0 && h >= LARGE.1 {
+                m.large.truncate(CHANGES - 1);
+                m.large.push_front((now.1, Area { x, y, w, h }));
+            }
             for row in r0..r1 {
                 m.blocks[row * m.cols + c0..row * m.cols + c1].fill(now);
                 any = true;
@@ -129,6 +173,23 @@ impl Activity {
             m.last = now;
             self.seq.send_replace(now.0);
         }
+    }
+
+    /// Where a video seems to play: the large area that changed most often lately.
+    pub fn moving(&self) -> Option<Area> {
+        let m = self.map.lock();
+        let mut areas: Vec<(Area, u32)> = Vec::new();
+        for (_, a) in m.large.iter().take_while(|(t, _)| t.elapsed() < LATELY) {
+            match areas.iter_mut().find(|(b, _)| b.near(a)) {
+                Some((_, times)) => *times += 1,
+                None => areas.push((*a, 1)),
+            }
+        }
+        areas
+            .into_iter()
+            .filter(|&(_, times)| times >= OFTEN)
+            .max_by_key(|&(a, times)| (times, a.w * a.h))
+            .map(|(a, _)| a)
     }
 
     /// Sequence number of the latest change.
@@ -257,4 +318,29 @@ pub async fn wait(
             "waited_ms": start.elapsed().as_millis() as u64,
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_video() {
+        let a = Activity::default();
+        a.reset(640, 1280);
+        assert_eq!(a.moving(), None);
+        // A small thing that turns, a video, and now and then a page that scrolls.
+        for i in 0..40 {
+            a.note(&[(600, 0, 620, 20), (40, 180, 600, 495 + i % 5)]);
+            if i % 4 == 0 {
+                a.note(&[(0, 100, 640, 1280)]);
+            }
+        }
+        let video = a.moving().unwrap().even();
+        assert_eq!((video.x, video.y, video.w), (40, 180, 560));
+        assert!((314..=320).contains(&video.h));
+        // The desktop has another size.
+        a.reset(1280, 720);
+        assert_eq!(a.moving(), None);
+    }
 }

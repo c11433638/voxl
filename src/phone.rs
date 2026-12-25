@@ -228,7 +228,9 @@ fn viewers(hub: &Hub) -> (bool, bool) {
             .filter(|c| c.phone.load(Ordering::Relaxed) == phone);
         of_kind.any(|c| c.looking())
     };
-    (any(true), any(false))
+    // Its page doesn't take pictures while a video plays in the phone's own player.
+    let watching = hub.watching.load(Ordering::Relaxed);
+    (watching || any(true), any(false))
 }
 
 fn size(hub: &Hub) -> (u32, u32) {
