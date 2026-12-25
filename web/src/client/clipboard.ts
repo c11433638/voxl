@@ -1,9 +1,15 @@
 // Clipboard from the desktop to the browser. Browsers only allow clipboard writes
 // while the page has focus, so a pending write waits for the next interaction.
+import { cmd } from '../protocol';
 import type { App } from './app';
+
+/** The desktop has this long to answer a copy. */
+const COPY_MS = 3000;
 
 export function createClipboard(app: App) {
 	let last: string | null = null;
+	/** Waits for the next text from the desktop. */
+	let waiting: ((text: string) => void) | null = null;
 	let pending: string | Blob | Record<string, Blob> | null = null;
 
 	function flush() {
@@ -32,7 +38,43 @@ export function createClipboard(app: App) {
 
 	return {
 		flush,
+		/** In a tap on "copy": iPhones let a page write to the clipboard only then, but the
+		 * text may follow. */
+		expect() {
+			if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write)
+				return;
+			const text = new Promise<Blob>((resolve, reject) => {
+				waiting = (t) => resolve(new Blob([t], { type: 'text/plain' }));
+				setTimeout(() => {
+					// Nothing new: what the desktop had already, copied again.
+					if (last) waiting?.(last);
+					else reject(new Error('nothing was copied'));
+				}, COPY_MS);
+			});
+			// Without a handler of its own it would count as an error nobody caught.
+			text.catch(() => {});
+			try {
+				navigator.clipboard
+					.write([new ClipboardItem({ 'text/plain': text })])
+					.catch(() => {});
+			} catch {
+				// Some take no promises; the text is written at the next tap then.
+			}
+		},
+		/** In a tap on "paste": puts this device's text on the desktop's clipboard. */
+		async bring() {
+			try {
+				const text = await navigator.clipboard.readText();
+				if (!text || text === last) return;
+				last = text;
+				app.send(cmd.clipboard(text));
+			} catch {
+				// Not allowed: what the desktop has is pasted.
+			}
+		},
 		onRemoteText(text: string) {
+			waiting?.(text);
+			waiting = null;
 			if (text === last) return;
 			last = text;
 			pending = text;
@@ -50,6 +92,8 @@ export function createClipboard(app: App) {
 				plain ??
 				new DOMParser().parseFromString(html, 'text/html').body.textContent ??
 				'';
+			waiting?.(text);
+			waiting = null;
 			if (text && text === last) return;
 			last = text;
 			pending = {

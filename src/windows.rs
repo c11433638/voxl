@@ -1,0 +1,275 @@
+//! The desktop's windows, by way of the window manager (EWMH).
+
+use std::time::Duration;
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::{
+    AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, PropMode,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+/// How often `fit` tried a window: a window manager that is still opening one ignores that.
+/// Once it worked, whoever changes the window's size means it.
+const MARK: &str = "_VOXL_FITTED";
+const TRIES: u32 = 3;
+
+pub struct Windows {
+    pub conn: RustConnection,
+    pub root: u32,
+}
+
+impl Windows {
+    pub fn open(display: Option<&str>) -> Result<Self, String> {
+        let (conn, n) = RustConnection::connect(display).map_err(|e| e.to_string())?;
+        let root = conn.setup().roots[n].root;
+        Ok(Windows { conn, root })
+    }
+
+    pub fn atom(&self, name: &str) -> u32 {
+        self.conn
+            .intern_atom(false, name.as_bytes())
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map_or(0, |r| r.atom)
+    }
+
+    /// A property's 32-bit values; empty when the window has gone or lacks it.
+    pub fn values(&self, window: u32, name: &str) -> Vec<u32> {
+        self.conn
+            .get_property(false, window, self.atom(name), AtomEnum::ANY, 0, 4096)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().map(Iterator::collect))
+            .unwrap_or_default()
+    }
+
+    /// Ask the window manager to maximize a window, or to undo that.
+    fn maximize(&self, window: u32, on: bool) {
+        let data = [
+            u32::from(on),
+            self.atom("_NET_WM_STATE_MAXIMIZED_VERT"),
+            self.atom("_NET_WM_STATE_MAXIMIZED_HORZ"),
+            1,
+            0,
+        ];
+        self.tell(window, "_NET_WM_STATE", data);
+    }
+
+    /// Ask the window manager to do something with a window.
+    fn tell(&self, window: u32, what: &str, data: [u32; 5]) {
+        let event = ClientMessageEvent::new(32, window, self.atom(what), data);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        let _ = self.conn.send_event(false, self.root, mask, event);
+    }
+
+    /// Brings a window to the front, on its own workspace: left to themselves, some window
+    /// managers move the window to the one that shows instead.
+    pub fn activate(&self, window: u32) {
+        if let Some(n) = self.workspace(window) {
+            if n != self.workspaces().1 {
+                self.show_workspace(n);
+            }
+        }
+        // 2: on behalf of the user, so the window manager does it without asking.
+        self.tell(
+            window,
+            "_NET_ACTIVE_WINDOW",
+            [2, x11rb::CURRENT_TIME, 0, 0, 0],
+        );
+        self.sync();
+    }
+
+    /// How many workspaces there are, and which one shows.
+    pub fn workspaces(&self) -> (u32, u32) {
+        let first = |name| self.values(self.root, name).first().copied();
+        (
+            first("_NET_NUMBER_OF_DESKTOPS").unwrap_or(1),
+            first("_NET_CURRENT_DESKTOP").unwrap_or(0),
+        )
+    }
+
+    /// The workspace a window is on; `None` for one that shows on all.
+    pub fn workspace(&self, window: u32) -> Option<u32> {
+        let on = self.values(window, "_NET_WM_DESKTOP").first().copied();
+        on.filter(|&n| n != u32::MAX)
+    }
+
+    pub fn show_workspace(&self, n: u32) {
+        let data = [n, x11rb::CURRENT_TIME, 0, 0, 0];
+        self.tell(self.root, "_NET_CURRENT_DESKTOP", data);
+        self.sync();
+    }
+
+    /// Closes a window as its close button does; the program may still ask something.
+    pub fn close(&self, window: u32) {
+        self.tell(
+            window,
+            "_NET_CLOSE_WINDOW",
+            [x11rb::CURRENT_TIME, 2, 0, 0, 0],
+        );
+        self.sync();
+    }
+
+    fn bytes(&self, window: u32, property: u32) -> Vec<u8> {
+        self.conn
+            .get_property(false, window, property, AtomEnum::ANY, 0, 4096)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map_or(Vec::new(), |r| r.value)
+    }
+
+    /// Both parts of the window's class, in lower case.
+    pub fn class(&self, window: u32) -> Vec<String> {
+        String::from_utf8_lossy(&self.bytes(window, AtomEnum::WM_CLASS.into()))
+            .to_lowercase()
+            .split('\0')
+            .filter(|c| !c.is_empty())
+            .map(String::from)
+            .collect()
+    }
+
+    pub fn title(&self, window: u32) -> String {
+        let mut title = self.bytes(window, self.atom("_NET_WM_NAME"));
+        if title.is_empty() {
+            title = self.bytes(window, AtomEnum::WM_NAME.into());
+        }
+        String::from_utf8_lossy(&title).into_owned()
+    }
+
+    pub fn active(&self) -> Option<u32> {
+        let active = self.values(self.root, "_NET_ACTIVE_WINDOW");
+        active.first().copied().filter(|&w| w != 0)
+    }
+
+    /// The windows a person switches between, topmost first.
+    pub fn switchable(&self) -> Vec<u32> {
+        let normal = self.atom("_NET_WM_WINDOW_TYPE_NORMAL");
+        let skip = self.atom("_NET_WM_STATE_SKIP_TASKBAR");
+        let mut windows = self.values(self.root, "_NET_CLIENT_LIST_STACKING");
+        windows.retain(|&w| {
+            let kinds = self.values(w, "_NET_WM_WINDOW_TYPE");
+            (kinds.is_empty() || kinds.contains(&normal))
+                && !self.values(w, "_NET_WM_STATE").contains(&skip)
+        });
+        windows.reverse();
+        windows
+    }
+
+    /// The desktop's panels, those hidden excepted.
+    pub fn panels(&self) -> Vec<u32> {
+        let dock = self.atom("_NET_WM_WINDOW_TYPE_DOCK");
+        let mut windows = self.values(self.root, "_NET_CLIENT_LIST");
+        windows.retain(|&w| self.values(w, "_NET_WM_WINDOW_TYPE").contains(&dock));
+        windows
+    }
+
+    /// Hides windows from everyone, the window manager included, which gives the room they
+    /// took to the others; or shows them again.
+    pub fn show(&self, windows: &[u32], on: bool) {
+        for &w in windows {
+            // One may be gone by now.
+            let _ = if on {
+                self.conn.map_window(w).map(|c| c.check())
+            } else {
+                self.conn.unmap_window(w).map(|c| c.check())
+            };
+        }
+        self.sync();
+    }
+
+    /// The ordinary application windows, and whether each is maximized.
+    pub fn ordinary(&self) -> Vec<(u32, bool)> {
+        let normal = self.atom("_NET_WM_WINDOW_TYPE_NORMAL");
+        let skip = [
+            self.atom("_NET_WM_STATE_SKIP_TASKBAR"),
+            self.atom("_NET_WM_STATE_MODAL"),
+            self.atom("_NET_WM_STATE_FULLSCREEN"),
+        ];
+        let full = [
+            self.atom("_NET_WM_STATE_MAXIMIZED_VERT"),
+            self.atom("_NET_WM_STATE_MAXIMIZED_HORZ"),
+        ];
+        self.values(self.root, "_NET_CLIENT_LIST")
+            .into_iter()
+            .filter_map(|w| {
+                let kinds = self.values(w, "_NET_WM_WINDOW_TYPE");
+                let state = self.values(w, "_NET_WM_STATE");
+                let ordinary = (kinds.is_empty() || kinds.contains(&normal))
+                    && !state.iter().any(|s| skip.contains(s))
+                    && self.values(w, "WM_TRANSIENT_FOR").is_empty();
+                ordinary.then(|| (w, full.iter().all(|f| state.contains(f))))
+            })
+            .collect()
+    }
+
+    /// Maximizes ordinary windows; returns the ones that were not already.
+    pub fn fit(&self) -> Vec<u32> {
+        self.fit_some(&self.values(self.root, "_NET_CLIENT_LIST"))
+    }
+
+    /// The same for some windows only.
+    pub fn fit_some(&self, windows: &[u32]) -> Vec<u32> {
+        let ordinary = self.ordinary();
+        let mut changed = Vec::new();
+        for &w in windows {
+            let tries = if ordinary.contains(&(w, false)) {
+                self.maximize(w, true);
+                changed.push(w);
+                self.tries(w) + 1
+            } else {
+                TRIES
+            };
+            let (mark, kind) = (self.atom(MARK), AtomEnum::CARDINAL);
+            let mode = PropMode::REPLACE;
+            let _ = self.conn.change_property32(mode, w, mark, kind, &[tries]);
+        }
+        self.sync();
+        changed
+    }
+
+    fn tries(&self, window: u32) -> u32 {
+        self.values(window, MARK).first().copied().unwrap_or(0)
+    }
+
+    /// The windows `fit` hasn't dealt with yet.
+    pub fn unfitted(&self) -> Vec<u32> {
+        let mut windows = self.values(self.root, "_NET_CLIENT_LIST");
+        windows.retain(|&w| self.tries(w) < TRIES);
+        windows
+    }
+
+    /// Maximizes the maximized windows afresh: some applications, Chromium among them,
+    /// keep drawing at their old size when the desktop changes size underneath them.
+    pub fn refresh(&self, skip: &[u32]) {
+        std::thread::sleep(Duration::from_millis(400));
+        let windows: Vec<u32> = self
+            .ordinary()
+            .into_iter()
+            .filter(|(w, maximized)| *maximized && !skip.contains(w))
+            .map(|(w, _)| w)
+            .collect();
+        for &w in &windows {
+            self.maximize(w, false);
+        }
+        self.sync();
+        std::thread::sleep(Duration::from_millis(800));
+        for &w in &windows {
+            self.maximize(w, true);
+        }
+        self.sync();
+    }
+
+    pub fn restore(&self, windows: &[u32]) {
+        let present = self.values(self.root, "_NET_CLIENT_LIST");
+        for &w in windows.iter().filter(|w| present.contains(w)) {
+            self.maximize(w, false);
+        }
+        self.sync();
+    }
+
+    /// Waits until the server has done everything so far; says whether it is still there.
+    pub fn sync(&self) -> bool {
+        let answer = self.conn.get_input_focus();
+        answer.is_ok_and(|c| c.reply().is_ok())
+    }
+}

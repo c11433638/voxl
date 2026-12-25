@@ -50,6 +50,8 @@ export interface Hello {
 	tuning?: Tuning;
 	/** The server's key for push notifications, if it has them. */
 	push?: string;
+	/** The server lists windows and programs, for phones to switch between. */
+	home?: boolean;
 	/** macOS: one shared display, selected by its CoreGraphics ID. */
 	displays?: { selected: number; available: { id: number; name: string }[] };
 }
@@ -71,6 +73,25 @@ export interface Tuning {
 	maxThreads: number;
 }
 
+/** A place on the desktop, in its pixels. */
+export interface Point {
+	x: number;
+	y: number;
+}
+/** One end of selected text: the middle of its line, and how high that is. */
+export interface End extends Point {
+	height: number;
+}
+/** What the drag or double tap `n` selected. */
+export interface Selected {
+	t: 'selected';
+	n: number;
+	on: boolean;
+	terminal: boolean;
+	/** Its beginning and end, if the server could see them. */
+	ends: [End, End] | null;
+}
+
 /** JSON text messages from the server. */
 export type ServerMessage =
 	| Hello
@@ -81,6 +102,11 @@ export type ServerMessage =
 	| { t: 'mic'; on: boolean }
 	/** Whether tap `n` went into a text field. */
 	| { t: 'field'; n: number; on: boolean }
+	| Selected
+	/** Whether `hold` or `grip` found text, so that the button is down now. */
+	| { t: 'pressed'; n: number; on: boolean }
+	/** Whether the page being pulled down is at its top. */
+	| { t: 'pull'; on: boolean }
 	| { t: 'close' };
 
 /** Text commands to the server. */
@@ -93,6 +119,18 @@ export const cmd = {
 	key: (keysym: number, down: boolean) => `k,${keysym},${down ? 1 : 0}`,
 	/** Ask whether the click just sent went into a text field. */
 	field: (n: number) => `fi,${n}`,
+	/** Ask what the drag or double click between these heights selected. */
+	selected: (n: number, from: number, to: number) => `se,${n},${from},${to}`,
+	/** Before the second tap of two: the server looks what it changes. */
+	unselected: 'sb',
+	/** Select the word under the pointer, if there is text, and keep the button down. */
+	hold: (n: number) => `ho,${n}`,
+	/** Take hold of the selection's end at `moving`; `from`: it was made from the other. */
+	grip: (n: number, fixed: Point, moving: Point, from: boolean) =>
+		`gr,${n},${fixed.x},${fixed.y},${moving.x},${moving.y},${from ? 1 : 0}`,
+	letGo: 'gr,0',
+	/** Pulling a page down: 0 begins, 1 asks whether it is at its top, 2 reloads it then. */
+	pull: (step: 0 | 1 | 2) => `pu,${step}`,
 	releaseAll: 'r',
 	clipboard: (text: string) => `c,${text}`,
 	richClipboard: (text: string, html: string) =>

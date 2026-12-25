@@ -133,6 +133,13 @@ pub fn spawn(
         )
         .map_err(|e| e.to_string())?;
     }
+    // Selected text, for the menu phones show then (gesture.rs).
+    conn.xfixes_select_selection_input(
+        root,
+        AtomEnum::PRIMARY.into(),
+        xfixes::SelectionEventMask::SET_SELECTION_OWNER,
+    )
+    .map_err(|e| e.to_string())?;
     conn.flush().map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::channel::<(ClipContent, mpsc::SyncSender<()>)>();
     let (wake_r, wake_w) =
@@ -185,6 +192,11 @@ pub fn spawn(
                 };
                 match ev {
                     Event::XfixesCursorNotify(_) => send_cursor(&conn, &hub),
+                    Event::XfixesSelectionNotify(e)
+                        if e.selection == u32::from(AtomEnum::PRIMARY) =>
+                    {
+                        crate::gesture::selected(e.owner != x11rb::NONE)
+                    }
                     Event::XfixesSelectionNotify(e) => {
                         if e.owner != win && e.owner != x11rb::NONE {
                             // Ask what the new owner offers, then fetch text or an image.

@@ -3,7 +3,7 @@ import { cmd } from '../protocol';
 import type { App } from './app';
 import { el } from './app';
 import { prefs } from './prefs';
-import { createTouch } from './touch';
+import { createTouch, type Hooks } from './touch';
 import type { Zoom } from './zoom';
 
 /** DOM button -> X button (left, middle, right, back, forward). */
@@ -23,7 +23,10 @@ export function setupPointer(
 	app: App,
 	zoom: Zoom,
 	onInteract: () => void,
-	done: { back(): void; tapped(x: number, y: number): void }
+	done: Pick<
+		Hooks,
+		'back' | 'forward' | 'tapped' | 'selecting' | 'hold' | 'selected' | 'pull'
+	>
 ) {
 	const { surface, send } = app;
 	/** Trackpad mode's cursor: touch screens show no pointer, so the page draws one. */

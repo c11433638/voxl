@@ -22,11 +22,15 @@ mod field;
 #[cfg(target_os = "linux")]
 mod file_drop;
 mod files;
+#[cfg(target_os = "linux")]
+mod gesture;
 mod guesses;
 mod help;
-mod hub;
 #[cfg(target_os = "linux")]
+mod home;
+mod hub;
 mod icon;
+#[cfg(target_os = "linux")]
 mod input;
 mod lanes;
 mod login;
@@ -50,6 +54,8 @@ mod video;
 mod wait;
 #[cfg(windows)]
 mod win;
+#[cfg(target_os = "linux")]
+mod windows;
 #[cfg(target_os = "linux")]
 mod xdnd;
 
@@ -388,6 +394,8 @@ async fn serve(a: HashMap<String, String>) {
     let push_display = display.clone();
     #[cfg(target_os = "linux")]
     let away_display = display.clone();
+    #[cfg(target_os = "linux")]
+    let home_display = display.clone();
     let state = server::AppState {
         hub: hub.clone(),
         audio: audio_on,
@@ -431,6 +439,12 @@ async fn serve(a: HashMap<String, String>) {
             away::spawn(p.clone(), hub.clone(), away_display);
             app = app.merge(push::router(p));
         }
+    }
+    // Switching and starting programs on phones (see home.rs).
+    #[cfg(target_os = "linux")]
+    if !read_only {
+        hub.hello_extra.lock().insert("home".into(), true.into());
+        app = app.merge(home::router(home_display));
     }
     if let Some((l, _)) = &login {
         app = app.layer(axum::middleware::from_fn_with_state(

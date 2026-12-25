@@ -6,6 +6,7 @@
 //! still or blocks, are known by name, and so are browsers, which select the whole address
 //! on a click in it and show no caret then.
 
+use crate::gesture::{is_browser, is_terminal};
 use crate::hub::Hub;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -214,7 +215,7 @@ fn caret_appeared(before: &[u32], after: &[u32], width: usize) -> bool {
 
 /// A cursor message (see `desktop::send_cursor`) whose image is upright and narrow, with
 /// its hot spot in the middle.
-fn is_ibeam(msg: &[u8]) -> bool {
+pub fn is_ibeam(msg: &[u8]) -> bool {
     let u16_at = |i: usize| {
         msg.get(i..i + 2)
             .map_or(0, |b| usize::from(u16::from_be_bytes([b[0], b[1]])))
@@ -241,9 +242,7 @@ fn is_ibeam(msg: &[u8]) -> bool {
 /// Whether text at `y` in a window of this class is a terminal's or an address bar's.
 fn is_known_field(class: &[u8], y: i32) -> bool {
     let class = String::from_utf8_lossy(class).to_lowercase();
-    let any = |names: &[&str]| names.iter().any(|name| class.contains(name));
-    any(&["term", "konsole", "ghostty", "kitty", "alacritty"])
-        || (y < ADDRESS_BAR && any(&["chrom", "firefox", "brave", "edge", "vivaldi"]))
+    is_terminal(&class) || (y < ADDRESS_BAR && is_browser(&class))
 }
 
 #[cfg(test)]

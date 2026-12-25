@@ -457,6 +457,10 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
         }
         "b" => {
             if let (Some(button), Some(d)) = (num::<u8>(&mut it), num::<u8>(&mut it)) {
+                #[cfg(target_os = "linux")]
+                if (button, d) == (1, 1) {
+                    crate::gesture::pressed();
+                }
                 input(InputEvent::Button {
                     button,
                     down: d == 1,
@@ -477,6 +481,79 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 });
             }
         }
+        // sb: a double tap is about to select text.
+        #[cfg(target_os = "linux")]
+        "sb" => crate::gesture::unselected(s.display.as_deref()),
+        // se,n,y,y: what did the drag or double click between these heights select?
+        #[cfg(target_os = "linux")]
+        "se" => {
+            if let (Some(n), Some(from), Some(to)) =
+                (num::<u32>(&mut it), num(&mut it), num(&mut it))
+            {
+                let (client, display) = (c.clone(), s.display.clone());
+                tokio::spawn(async move {
+                    let selected = crate::gesture::selection(display, [from, to]).await;
+                    let mut answer = serde_json::json!(selected);
+                    answer["t"] = "selected".into();
+                    answer["n"] = n.into();
+                    client.send(Out::Text(answer.to_string()));
+                });
+            }
+        }
+        // ho,n: a finger rests where the pointer is; selects the word there, if any, and
+        // keeps the button down.
+        // gr,n,x,y,x,y,0: takes hold of the selection's end at the second place, the other
+        // one being at the first; 1 if the selection was made starting there. gr,0 lets go.
+        #[cfg(target_os = "linux")]
+        "ho" | "gr" => {
+            let Some(n) = num::<u32>(&mut it) else { return };
+            let at: Vec<i32> = it.filter_map(|v| v.parse().ok()).collect();
+            let (hub, client, display) = (s.hub.clone(), c.clone(), s.display.clone());
+            if cmd == "gr" && n == 0 {
+                return crate::gesture::release(hub);
+            }
+            let hold = cmd == "ho";
+            tokio::spawn(async move {
+                let on = match at[..] {
+                    _ if hold => crate::gesture::hold(hub.clone(), display).await,
+                    [ax, ay, bx, by, from] => {
+                        let (fixed, moving) = ((ax, ay), (bx, by));
+                        crate::gesture::grip(hub.clone(), display, fixed, moving, from == 1).await
+                    }
+                    _ => false,
+                };
+                // Gone meanwhile: nobody would let go of the button.
+                if on && client.tx.is_closed() {
+                    crate::gesture::release(hub);
+                }
+                client.send(Out::Text(format!(
+                    "{{\"t\":\"pressed\",\"n\":{n},\"on\":{on}}}"
+                )));
+            });
+        }
+        // pu,0: a finger starts pulling a page down; pu,1: is that at its top? pu,2: it was,
+        // and the finger let go, so reload it, should it still be.
+        #[cfg(target_os = "linux")]
+        "pu" => match rest {
+            // Not later: what scrolls the page follows right behind.
+            "0" => crate::gesture::pull(s.display.as_deref()),
+            _ => {
+                let reload = rest == "2";
+                let (hub, client, display) = (s.hub.clone(), c.clone(), s.display.clone());
+                tokio::spawn(async move {
+                    let on = crate::gesture::at_top(display).await;
+                    if !reload {
+                        client.send(Out::Text(format!("{{\"t\":\"pull\",\"on\":{on}}}")));
+                    } else if on {
+                        if let Some(tx) = hub.input.lock().as_ref() {
+                            for down in [true, false] {
+                                let _ = tx.send(InputEvent::Key { keysym: F5, down });
+                            }
+                        }
+                    }
+                });
+            }
+        },
         "s" => {
             if let (Some(dx), Some(dy)) = (num(&mut it), num(&mut it)) {
                 input(InputEvent::Scroll { dx, dy });
@@ -518,8 +595,6 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
             c.eco.store(rest == "1", Ordering::Relaxed);
             s.hub.wake();
         }
-        // A desktop browser connected: take back what a phone changed.
-        #[cfg(target_os = "linux")]
         // set,<json>: change picture or sound settings for everyone (see tuning.rs).
         "set" => {
             if s.hub.tuning.get().is_some_and(|t| t.change(rest)) {
@@ -528,6 +603,8 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 s.hub.wake();
             }
         }
+        // A desktop browser connected: take back what a phone changed.
+        #[cfg(target_os = "linux")]
         "pd" => {
             if let Some(p) = &s.phone {
                 p.leave(&s.hub);
@@ -618,6 +695,9 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
         _ => {}
     }
 }
+
+#[cfg(target_os = "linux")]
+const F5: u32 = 0xffc2;
 
 /// Downloads a file (or a folder, zipped) copied on the desktop. Only what is on its
 /// clipboard now is sent, not any path.

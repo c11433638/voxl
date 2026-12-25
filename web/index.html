@@ -450,12 +450,14 @@
 			}
 			#kb-btn,
 			#tp-btn,
+			#home-btn,
 			#files-btn,
 			#mic-btn {
 				display: none !important;
 			}
 			#tools.touch #kb-btn,
 			#tools.touch #tp-btn,
+			#tools.home #home-btn,
 			#tools.files #files-btn,
 			#tools.mic #mic-btn {
 				display: inline-grid !important;
@@ -980,6 +982,281 @@
 			.notice a {
 				color: #9ecbff;
 			}
+			/* Switching programs on phones (home.ts): a button that floats at one side. The bottom
+			 * of the screen is where iPhones take swipes for themselves. */
+			#home-ball {
+				position: fixed;
+				right: 6px;
+				top: calc(56px + var(--place) * (100dvh - 184px));
+				z-index: 3;
+				display: grid;
+				place-content: center;
+				width: 46px;
+				height: 46px;
+				padding: 0;
+				border: 1px solid rgba(255, 255, 255, 0.35);
+				border-radius: 50%;
+				background: rgba(31, 39, 51, 0.6);
+				box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+				color: #fff;
+				opacity: 0.75;
+				touch-action: none;
+			}
+			#home-ball.left {
+				right: auto;
+				left: 6px;
+			}
+			#home-ball.dragged {
+				opacity: 1;
+			}
+			#home-ball svg {
+				width: 22px;
+				height: 22px;
+				color: #fff;
+				pointer-events: none;
+			}
+			#home-ball[hidden],
+			body:has(#edit-keys:not([hidden])) #home-ball {
+				display: none;
+			}
+			#home {
+				position: fixed;
+				inset: 0;
+				z-index: 6;
+				box-sizing: border-box;
+				padding: max(20px, env(safe-area-inset-top, 0px)) 0
+					calc(env(safe-area-inset-bottom, 0px) + 20px);
+				overflow: hidden auto;
+				background: rgb(20 24 31 / 0.88);
+				-webkit-backdrop-filter: blur(16px);
+				backdrop-filter: blur(16px);
+				color: #fff;
+				font: 13px/1.35 var(--font);
+			}
+			#home[hidden] {
+				display: none;
+			}
+			.h-spaces {
+				display: flex;
+				gap: 8px;
+				padding: 0 24px;
+				overflow: auto hidden;
+				scrollbar-width: none;
+			}
+			#home .h-space {
+				flex: 1 0 72px;
+				padding: 8px 4px;
+				border-radius: 10px;
+				background: #ffffff1a;
+				font-size: 14px;
+			}
+			#home .h-space[aria-pressed='true'] {
+				background: #3f6c9c;
+			}
+			.h-count {
+				display: block;
+				font-size: 11px;
+				opacity: 0.7;
+			}
+			.h-cards {
+				display: flex;
+				gap: 14px;
+				box-sizing: border-box;
+				min-height: calc(82vw + 74px);
+				padding: 24px 24px 12px;
+				overflow: auto hidden;
+				scrollbar-width: none;
+			}
+			.h-empty {
+				margin: auto;
+				opacity: 0.7;
+			}
+			#home button {
+				border: 0;
+				background: transparent;
+				color: inherit;
+				font: inherit;
+			}
+			#home .h-card {
+				flex: none;
+				width: 48vw;
+				max-width: 240px;
+				padding: 0;
+				text-align: left;
+				touch-action: pan-x;
+			}
+			.h-title {
+				display: flex;
+				align-items: center;
+				gap: 6px;
+				padding: 0 4px 6px;
+			}
+			.h-title .h-icon {
+				width: 20px;
+				height: 20px;
+				border-radius: 5px;
+				font-size: 12px;
+			}
+			.h-title .h-name {
+				overflow: hidden;
+				white-space: nowrap;
+				text-overflow: ellipsis;
+			}
+			.h-view {
+				display: block;
+				height: 82vw;
+				max-height: 410px;
+				overflow: hidden;
+				border-radius: 14px;
+				background: #2a3342;
+				box-shadow: 0 6px 24px #0008;
+			}
+			.h-view img:not(.h-icon) {
+				display: block;
+				width: 100%;
+				height: 100%;
+				object-fit: cover;
+				object-position: top;
+			}
+			.h-icon {
+				display: grid;
+				flex: none;
+				place-content: center;
+				width: 56px;
+				height: 56px;
+				border-radius: 14px;
+				font-size: 24px;
+				object-fit: contain;
+			}
+			.h-view .h-icon {
+				margin: 45% auto;
+			}
+			span.h-icon {
+				background: #3f6c9c;
+			}
+			.h-apps {
+				display: grid;
+				grid-template-columns: repeat(4, 1fr);
+				gap: 18px 4px;
+				padding: 16px 12px;
+			}
+			#home .h-app {
+				display: grid;
+				justify-items: center;
+				align-content: start;
+				gap: 6px;
+				padding: 0;
+			}
+			.h-app .h-name {
+				display: -webkit-box;
+				max-width: 100%;
+				overflow: hidden;
+				-webkit-box-orient: vertical;
+				-webkit-line-clamp: 2;
+				overflow-wrap: anywhere;
+				text-align: center;
+			}
+			#home .h-more {
+				grid-column: 1 / -1;
+				padding: 12px;
+				border-radius: 10px;
+				background: #ffffff1a;
+				font-size: 15px;
+			}
+			/* The menu for selected text (selection.ts). */
+			#selection {
+				position: fixed;
+				z-index: 5;
+				display: flex;
+				border-radius: 12px;
+				background: #1f2733;
+				box-shadow: 0 4px 20px #0009;
+				color: #fff;
+				font: 16px/1 var(--font);
+			}
+			#selection[hidden] {
+				display: none;
+			}
+			#selection button {
+				width: 66px;
+				height: 44px;
+				padding: 0;
+				border: 0;
+				background: transparent;
+				color: inherit;
+				font: inherit;
+			}
+			#selection button + button {
+				border-left: 1px solid #ffffff2e;
+			}
+			/* The carets at its ends: as high as the line, with a knob above or below, and much
+			 * easier to hit than they look. */
+			.caret {
+				position: fixed;
+				z-index: 5;
+				width: 2px;
+				height: var(--line);
+				margin-left: -1px;
+				background: #0a84ff;
+				touch-action: none;
+			}
+			.caret[hidden] {
+				display: none;
+			}
+			.caret::before {
+				content: '';
+				position: absolute;
+				inset: 0 -20px -34px;
+			}
+			.caret.start::before {
+				inset: -34px -20px 0;
+			}
+			.caret::after {
+				content: '';
+				position: absolute;
+				left: -6px;
+				bottom: -13px;
+				width: 14px;
+				height: 14px;
+				border-radius: 50%;
+				background: #0a84ff;
+			}
+			.caret.start::after {
+				top: -13px;
+				bottom: auto;
+			}
+			/* Pulling a page down to reload it (pull.ts). */
+			#pull {
+				position: fixed;
+				top: -44px;
+				left: 50%;
+				z-index: 4;
+				display: grid;
+				place-content: center;
+				width: 40px;
+				height: 40px;
+				border-radius: 50%;
+				background: #1f2733;
+				box-shadow: 0 2px 12px #0008;
+				color: #9fb3c8;
+				font: 24px/1 var(--font);
+				pointer-events: none;
+			}
+			#pull[hidden] {
+				display: none;
+			}
+			#pull.ready {
+				background: #3f6c9c;
+				color: #fff;
+			}
+			#pull.going {
+				animation: pull-spin 0.7s linear infinite;
+			}
+			@keyframes pull-spin {
+				to {
+					rotate: 360deg;
+				}
+			}
 			#icon-edit {
 				position: fixed;
 				inset: 0;
@@ -1136,6 +1413,20 @@
 						stroke="currentColor"
 						stroke-width="2"
 						stroke-linecap="round"
+						stroke-linejoin="round" />
+				</svg>
+			</button>
+			<button
+				id="home-btn"
+				class="ib"
+				type="button"
+				title="切换程序"
+				aria-label="切换程序">
+				<svg class="i" viewBox="0 0 24 24" fill="none">
+					<path
+						d="M4 4H10V10H4V4ZM14 4H20V10H14V4ZM4 14H10V20H4V14ZM14 14H20V20H14V14Z"
+						stroke="currentColor"
+						stroke-width="2"
 						stroke-linejoin="round" />
 				</svg>
 			</button>

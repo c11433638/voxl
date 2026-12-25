@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::screensaver::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, Window, WindowClass,
+    self, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, NotifyMode, Window,
+    WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::protocol::Event;
@@ -40,6 +41,7 @@ struct Focus {
     /// Takes the focus; it can't be seen or clicked.
     own: Window,
     active: u32,
+    clients: u32,
     /// Who had the focus, while `own` has it.
     from: Option<Window>,
 }
@@ -57,17 +59,18 @@ impl Focus {
         conn.create_window(0, own, root, -10, -10, 1, 1, 0, class, 0, &aux)
             .map_err(|e| e.to_string())?;
         conn.map_window(own).map_err(|e| e.to_string())?;
-        let active = conn
-            .intern_atom(false, b"_NET_ACTIVE_WINDOW")
-            .map_err(|e| e.to_string())?
-            .reply()
-            .map_err(|e| e.to_string())?
-            .atom;
+        let atom = |name: &[u8]| {
+            let cookie = conn.intern_atom(false, name).map_err(|e| e.to_string())?;
+            Ok::<_, String>(cookie.reply().map_err(|e| e.to_string())?.atom)
+        };
+        let active = atom(b"_NET_ACTIVE_WINDOW")?;
+        let clients = atom(b"_NET_CLIENT_LIST")?;
         Ok(Focus {
             conn,
             root,
             own,
             active,
+            clients,
             from: None,
         })
     }
@@ -100,24 +103,51 @@ impl Focus {
         }
     }
 
-    fn give_back(&mut self) {
-        let Some(from) = self.from.take() else { return };
-        // Not if a window was opened or clicked meanwhile.
-        if self.current() != Some(self.own) {
-            return;
-        }
-        // 0 and 1 stand for no window and for the one under the pointer.
-        if from > 1 && from != self.root && self.set(from) {
-            return;
-        }
-        // That window is gone.
-        let reply = self
+    fn windows(&self, property: u32) -> Vec<Window> {
+        let kind = AtomEnum::WINDOW;
+        let get = self
             .conn
-            .get_property(false, self.root, self.active, AtomEnum::WINDOW, 0, 1)
-            .ok()
-            .and_then(|c| c.reply().ok());
-        let active = reply.and_then(|r| r.value32().and_then(|mut v| v.next()));
-        if !active.is_some_and(|w| w != 0 && self.set(w)) {
+            .get_property(false, self.root, property, kind, 0, 4096);
+        let reply = get.ok().and_then(|c| c.reply().ok());
+        reply
+            .and_then(|r| r.value32().map(|v| v.collect()))
+            .unwrap_or_default()
+    }
+
+    /// Whether that is, or is in, one of the windows the window manager looks after.
+    fn is_programs(&self, mut window: Window) -> bool {
+        let known = self.windows(self.clients);
+        // 0 and 1 stand for no window and for the one under the pointer.
+        while window > 1 && window != self.root {
+            if known.contains(&window) {
+                return true;
+            }
+            let tree = self.conn.query_tree(window).ok();
+            let Some(tree) = tree.and_then(|c| c.reply().ok()) else {
+                return false;
+            };
+            window = tree.parent;
+        }
+        false
+    }
+
+    /// Sees to it that what is typed reaches a program. When this program ends while its
+    /// window has the focus, that goes to one of the window manager's, which takes the
+    /// active window to have it still, so that not even a click there would help.
+    fn give_back(&mut self) {
+        let from = self.from.take();
+        // Not if a window was opened or clicked meanwhile.
+        if self.current().is_some_and(|w| self.is_programs(w)) {
+            return;
+        }
+        if from.is_some_and(|w| self.is_programs(w) && self.set(w)) {
+            return;
+        }
+        let active = self.windows(self.active);
+        if active.iter().any(|&w| w != 0 && self.set(w)) {
+            return;
+        }
+        if self.current() == Some(self.own) {
             self.set(self.root);
         }
     }
@@ -150,7 +180,10 @@ impl Focus {
                         );
                     }
                 }
-                Event::FocusOut(e) if e.event == self.own => self.from = None,
+                // Not when something grabs the keyboard for a moment.
+                Event::FocusOut(e) if e.event == self.own && e.mode == NotifyMode::NORMAL => {
+                    self.from = None;
+                }
                 _ => {}
             }
         }
@@ -164,17 +197,23 @@ pub fn spawn(push: Arc<Push>, hub: Arc<Hub>, display: Option<String>) {
             Ok(f) => f,
             Err(e) => return log::warn!("cannot tell programs that nobody is looking: {e}"),
         };
+        // Whoever ran before may have ended while it had the focus.
+        focus.give_back();
         let mut seen = Instant::now();
+        let mut was_alone = false;
         loop {
             let held = focus.from.is_some();
             std::thread::sleep(Duration::from_millis(if held { 50 } else { 300 }));
             let alone = push.wanted() && !watched(&hub);
             if !alone {
                 seen = Instant::now();
-                focus.give_back();
+                if was_alone {
+                    focus.give_back();
+                }
             } else if !held && seen.elapsed() >= ALONE && focus.idle() {
                 focus.take();
             }
+            was_alone = alone;
             if let Err(e) = focus.events() {
                 return log::warn!("cannot tell programs that nobody is looking: {e}");
             }

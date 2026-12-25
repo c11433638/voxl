@@ -7,6 +7,7 @@ import { installed } from './app';
 import { EDGE } from './touch';
 
 const BACK_BUTTON = 8;
+const FORWARD_BUTTON = 9;
 
 /** `closers` each close something and say whether it was open, topmost first. */
 export function setupBack(app: App, closers: (() => boolean)[]) {
@@ -26,9 +27,16 @@ export function setupBack(app: App, closers: (() => boolean)[]) {
 			{ passive: false }
 		);
 	}
-	return () => {
-		if (closers.some((close) => close()) || !app.desk.w) return;
-		app.send(cmd.button(BACK_BUTTON, true));
-		app.send(cmd.button(BACK_BUTTON, false));
+	const press = (button: number) => {
+		if (!app.desk.w) return;
+		app.send(cmd.button(button, true));
+		app.send(cmd.button(button, false));
+	};
+	return {
+		back() {
+			if (!closers.some((close) => close())) press(BACK_BUTTON);
+		},
+		/** The same from the right edge: the mouse's other button. */
+		forward: () => press(FORWARD_BUTTON),
 	};
 }

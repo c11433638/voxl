@@ -1,12 +1,8 @@
 //! Brings the window of a program to the front: the one a notification came from, when it
 //! is tapped on a phone (push.rs).
 
-use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, Window,
-};
-use x11rb::rust_connection::RustConnection;
-use x11rb::wrapper::ConnectionExt as _;
+use crate::windows::Windows;
+use x11rb::protocol::xproto::Window;
 
 /// What is known of the program.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,41 +48,21 @@ fn pick(windows: &[(Window, Option<u32>, String)], program: &Program) -> Option<
 
 /// Says whether there was a window.
 pub fn raise(display: Option<&str>, program: &Program) -> Result<bool, String> {
-    let (conn, screen) = RustConnection::connect(display).map_err(|e| e.to_string())?;
-    let root = conn.setup().roots[screen].root;
-    let atom = |name: &str| -> Result<u32, String> {
-        let cookie = conn
-            .intern_atom(false, name.as_bytes())
-            .map_err(|e| e.to_string())?;
-        Ok(cookie.reply().map_err(|e| e.to_string())?.atom)
-    };
-    let get = |w: Window, property: u32| {
-        let cookie = conn.get_property(false, w, property, AtomEnum::ANY, 0, 4096);
-        cookie.ok().and_then(|c| c.reply().ok())
-    };
-    let (list, pid) = (atom("_NET_CLIENT_LIST_STACKING")?, atom("_NET_WM_PID")?);
-    let mut windows: Vec<_> = get(root, list)
-        .and_then(|r| r.value32().map(|v| v.collect::<Vec<Window>>()))
-        .unwrap_or_default()
+    let windows = Windows::open(display)?;
+    let mut list = windows.values(windows.root, "_NET_CLIENT_LIST_STACKING");
+    list.reverse();
+    let list: Vec<_> = list
         .into_iter()
         .map(|w| {
-            let pid = get(w, pid).and_then(|r| r.value32().and_then(|mut v| v.next()));
-            let class = get(w, AtomEnum::WM_CLASS.into()).map_or(Vec::new(), |r| r.value);
-            (w, pid, String::from_utf8_lossy(&class).to_lowercase())
+            let pid = windows.values(w, "_NET_WM_PID").first().copied();
+            (w, pid, windows.class(w).join("\0"))
         })
         .collect();
-    windows.reverse();
-    let Some(window) = pick(&windows, program) else {
-        return Ok(false);
-    };
-    // 2: on behalf of the user, so the window manager does it without asking.
-    let data = [2, x11rb::CURRENT_TIME, 0, 0, 0];
-    let event = ClientMessageEvent::new(32, window, atom("_NET_ACTIVE_WINDOW")?, data);
-    let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
-    conn.send_event(false, root, mask, event)
-        .map_err(|e| e.to_string())?;
-    conn.sync().map_err(|e| e.to_string())?;
-    Ok(true)
+    let window = pick(&list, program);
+    if let Some(window) = window {
+        windows.activate(window);
+    }
+    Ok(window.is_some())
 }
 
 #[cfg(test)]

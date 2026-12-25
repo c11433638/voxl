@@ -1,15 +1,17 @@
 // Touch works as on a phone or tablet: tap = click, swipe = scroll, which glides on
-// after a flick until it is touched, pinch = zoom the view in or out, long press = right
-// click, or, moved before letting go, a drag with the left button (selecting text, moving
-// windows). The content follows the fingers: one or two of them move a zoomed-in view,
+// after a flick until it is touched, pinch = zoom the view in or out, long press = select the
+// word, or more by moving on (selection.ts); where there is no text it is a right click, or,
+// moved before letting go, a drag with the left button (moving windows). The content follows the fingers: one or two of them move a zoomed-in view,
 // and scroll the desktop once the view reaches its edge. In the installed app a swipe from
-// the left edge of the screen goes back (back.ts).
+// the left edge of the screen goes back (back.ts), and one from the right edge forward.
+// Pulling a page down at its top reloads it (pull.ts).
 //
 // Trackpad mode (the toolbar's trackpad button) makes the screen work like a laptop's
 // trackpad instead: one finger moves the cursor from where it is, farther the faster
 // it moves; tap = click and two-finger tap = right click where the cursor is; press
 // and hold, then move = drag. Two fingers scroll, and pinch works as above.
 import { cmd } from '../protocol';
+import type { Point } from '../protocol';
 import type { App } from './app';
 import { installed } from './app';
 import type { Zoom } from './zoom';
@@ -44,7 +46,7 @@ const BACK_PX = 60;
 /** A swipe this much longer along one axis scrolls along that axis only. */
 const AXIS_RATIO = 2;
 
-interface Hooks {
+export interface Hooks {
 	/** Move the remote pointer to a client (CSS pixel) position, to click there. */
 	moveTo(x: number, y: number): void;
 	/** Move it there to scroll what is under it. */
@@ -55,6 +57,22 @@ interface Hooks {
 	point(): void;
 	/** Go back, in what is open here or on the desktop. */
 	back(): void;
+	/** Go forward again on the desktop. */
+	forward(): void;
+	/** The second tap of two follows. */
+	selecting(): void;
+	/** A finger rests where the pointer is. The answer comes later: over text a word is
+	 * selected and the left button down then. */
+	hold(answer: (text: boolean) => void): void;
+	/** A drag, a double tap or (`held`) a long press on text went from one place to another. */
+	selected(from: Point, x: number, y: number, held: boolean): void;
+	/** A finger pulls what is on the desktop down (pull.ts). */
+	pull: {
+		begin(): void;
+		move(px: number): void;
+		end(): boolean;
+		stop(): void;
+	};
 	/** The left button was clicked by a tap at (x, y), in CSS pixels. */
 	tapped(x: number, y: number): void;
 	queueScroll(dx: number, dy: number): void;
@@ -67,14 +85,19 @@ export function createTouch(app: App, hooks: Hooks) {
 	const pts = new Map<number, { x: number; y: number }>();
 	let trackpad = false;
 	/** 'held': a long press, a right click unless the finger moves before it lifts.
+	 * 'asking': the same while it isn't known yet whether there is text under it.
+	 * 'word': there was, and moving on selects more of it.
 	 * 'two': two fingers down, not yet moved enough to tell a scroll from a pinch.
 	 * 'move': trackpad mode, one finger moving the cursor. */
 	let mode:
 		| 'pending'
 		| 'held'
+		| 'asking'
+		| 'word'
 		| 'drag'
 		| 'move'
 		| 'back'
+		| 'forward'
 		| 'two'
 		| 'scroll'
 		| 'pinch'
@@ -96,6 +119,14 @@ export function createTouch(app: App, hooks: Hooks) {
 	let gliding = 0;
 	/** This touch stopped a glide, so lifting it doesn't click. */
 	let caught = false;
+	/** The finger that rests while it is asked what is under it. */
+	let resting: {
+		x: number;
+		y: number;
+		moved: boolean;
+		gone: boolean;
+		dropped: boolean;
+	} | null = null;
 	/** When the second finger landed. */
 	let twoAt = 0;
 	const mid = (): [number, number] => {
@@ -181,6 +212,37 @@ export function createTouch(app: App, hooks: Hooks) {
 		gliding = requestAnimationFrame(step);
 	}
 
+	/** A finger was held still: a word gets selected where there is text. By the time that
+	 * is known it may have moved, or be gone. */
+	function rest() {
+		const at = start;
+		hooks.moveTo(at.x, at.y);
+		const mine = { ...at, moved: false, gone: false, dropped: false };
+		resting = mine;
+		hooks.hold((text) => {
+			resting = null;
+			if (text && (mine.dropped || mine.gone)) {
+				if (mine.moved) hooks.moveTo(mine.x, mine.y);
+				send(cmd.button(1, false));
+				if (mine.gone) hooks.selected(at, mine.x, mine.y, true);
+				return;
+			}
+			if (mine.dropped) return;
+			if (text) mode = 'word';
+			else if (mine.moved) {
+				hooks.moveTo(at.x, at.y);
+				send(cmd.button(1, true));
+				mode = 'drag';
+			} else if (mine.gone) click(3);
+			else mode = 'held';
+			if (mine.moved) hooks.moveTo(mine.x, mine.y);
+			if (mine.moved && mine.gone) {
+				send(cmd.button(1, false));
+				mode = pts.size ? 'done' : null;
+			}
+		});
+	}
+
 	function down(e: PointerEvent) {
 		if (pts.size === 0) caught = false;
 		if (stopGlide()) caught = true;
@@ -200,13 +262,18 @@ export function createTouch(app: App, hooks: Hooks) {
 					hooks.point();
 					send(cmd.button(1, true));
 					mode = 'drag';
-				} else mode = 'held';
+				} else {
+					mode = 'asking';
+					rest();
+				}
 				navigator.vibrate?.(10);
 			}, LONG_PRESS);
 		} else {
 			if (pts.size === 2) {
 				clearTimeout(timer);
-				if (mode === 'drag') send(cmd.button(1, false));
+				hooks.pull.stop();
+				if (resting) resting.dropped = true;
+				if (mode === 'drag' || mode === 'word') send(cmd.button(1, false));
 				mode = 'two';
 				twoAt = e.timeStamp;
 			}
@@ -229,17 +296,27 @@ export function createTouch(app: App, hooks: Hooks) {
 				dx > AXIS_RATIO * Math.abs(p.y - start.y)
 			)
 				mode = 'back';
+			else if (
+				installed &&
+				start.x > window.innerWidth - EDGE &&
+				-dx > AXIS_RATIO * Math.abs(p.y - start.y)
+			)
+				mode = 'forward';
 			else {
 				hooks.scrollAt(start.x, start.y);
+				if (p.y - start.y > AXIS_RATIO * Math.abs(dx)) hooks.pull.begin();
 				beginScroll();
 			}
+		} else if (mode === 'asking' && resting && (far || resting.moved)) {
+			Object.assign(resting, { x: p.x, y: p.y, moved: true });
 		} else if (mode === 'held' && far) {
 			mode = 'drag';
 			hooks.moveTo(start.x, start.y);
 			send(cmd.button(1, true));
 		}
 		if (mode === 'move' || (mode === 'drag' && trackpad)) glide(p, e.timeStamp);
-		else if (mode === 'drag') hooks.moveTo(p.x, p.y);
+		else if (mode === 'drag' || (mode === 'word' && far))
+			hooks.moveTo(p.x, p.y);
 		if (mode === 'two') {
 			// A pinch changes the fingers' gap faster than it moves their centroid
 			// (twice as fast with one finger still); a scroll moves them together.
@@ -259,6 +336,7 @@ export function createTouch(app: App, hooks: Hooks) {
 			const m = mid();
 			scroll(m[0] - lastMid[0], m[1] - lastMid[1]);
 			lastMid = m;
+			if (pts.size === 1) hooks.pull.move(m[1] - start.y);
 			trail.push({ x: m[0], y: m[1], t: e.timeStamp });
 			if (trail.length > 32) trail.shift();
 		}
@@ -281,11 +359,21 @@ export function createTouch(app: App, hooks: Hooks) {
 					Math.hypot(start.x - lastTap.x, start.y - lastTap.y) < MULTI_TAP_PX
 						? lastTap
 						: start;
+				const twice = at === lastTap;
 				lastTap = { x: at.x, y: at.y, t: now };
 				hooks.moveTo(at.x, at.y);
+				if (twice) hooks.selecting();
 				click(1);
 				hooks.tapped(at.x, at.y);
+				if (twice) hooks.selected(at, at.x, at.y, false);
 			}
+			mode = 'done';
+		} else if (mode === 'asking') {
+			if (resting) resting.gone = true;
+			mode = 'done';
+		} else if (mode === 'word') {
+			send(cmd.button(1, false));
+			hooks.selected(start, e.clientX, e.clientY, true);
 			mode = 'done';
 		} else if (mode === 'held') {
 			hooks.moveTo(start.x, start.y);
@@ -293,9 +381,13 @@ export function createTouch(app: App, hooks: Hooks) {
 			mode = 'done';
 		} else if (mode === 'drag') {
 			send(cmd.button(1, false));
+			if (!trackpad) hooks.selected(start, e.clientX, e.clientY, false);
 			mode = 'done';
 		} else if (mode === 'back') {
 			if (e.clientX - start.x > BACK_PX) hooks.back();
+			mode = 'done';
+		} else if (mode === 'forward') {
+			if (start.x - e.clientX > BACK_PX) hooks.forward();
 			mode = 'done';
 		} else if (mode === 'move') mode = 'done';
 		else if (
@@ -307,8 +399,9 @@ export function createTouch(app: App, hooks: Hooks) {
 			hooks.point();
 			click(3);
 			mode = 'done';
-		} else if (mode === 'scroll' && pts.size === 0) flick(e.timeStamp);
-		else if (mode === 'two' || mode === 'scroll' || mode === 'pinch') {
+		} else if (mode === 'scroll' && pts.size === 0) {
+			if (!hooks.pull.end()) flick(e.timeStamp);
+		} else if (mode === 'two' || mode === 'scroll' || mode === 'pinch') {
 			if (pts.size > 1) rebase();
 			else if (mode === 'two' || trackpad) {
 				if (mode === 'scroll') flick(e.timeStamp);
@@ -323,7 +416,9 @@ export function createTouch(app: App, hooks: Hooks) {
 	}
 	function cancel(e: PointerEvent) {
 		clearTimeout(timer);
-		if (mode === 'drag') send(cmd.button(1, false));
+		hooks.pull.stop();
+		if (resting) resting.dropped = true;
+		if (mode === 'drag' || mode === 'word') send(cmd.button(1, false));
 		pts.delete(e.pointerId);
 		mode = pts.size ? 'done' : null;
 	}
@@ -332,7 +427,8 @@ export function createTouch(app: App, hooks: Hooks) {
 		trackpad = on;
 		clearTimeout(timer);
 		stopGlide();
-		if (mode === 'drag') send(cmd.button(1, false));
+		if (resting) resting.dropped = true;
+		if (mode === 'drag' || mode === 'word') send(cmd.button(1, false));
 		mode = pts.size ? 'done' : null;
 	}
 	return { down, move, up, cancel, setTrackpad };

@@ -12,13 +12,16 @@ import { createClipboard } from './clipboard';
 import { createCursor } from './cursor';
 import { createFiles } from './files';
 import { setupKeyboard } from './keyboard';
+import { setupHome } from './home';
 import { createMic } from './mic';
+import { setupPull } from './pull';
 import { createPush } from './push';
 import { setupPointer } from './pointer';
 import { offerFiles } from './notice';
 import { setPasteDir } from './paste';
 import { prefs } from './prefs';
 import { createResize } from './resize';
+import { setupSelection } from './selection';
 import { createSession } from './session';
 import { setupSettings } from './settings';
 import { setupSoftKeys } from './softkeys';
@@ -110,9 +113,15 @@ function main() {
 		audio.start();
 		clipboard.flush();
 	};
+	const pull = setupPull(app);
 	const pointer = setupPointer(app, zoom, onInteract, {
-		back: () => back(),
+		back: () => swipes.back(),
+		forward: () => swipes.forward(),
 		tapped: (x, y) => autoKeyboard.tapped(x, y),
+		selecting: () => selection.begin(),
+		hold: (answer) => selection.hold(answer),
+		selected: (from, x, y, held) => selection.ended(from, x, y, held),
+		pull,
 	});
 	const keyboard = setupKeyboard(app, clipboard, onInteract);
 	const session = createSession(app);
@@ -120,12 +129,24 @@ function main() {
 	const push = createPush();
 	const settings = setupSettings(app, keyboard, session, resize, push);
 	const hideKeyboard = setupSoftKeys(app, keyboard, pointer.depth);
-	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
+	const home = setupHome(app);
+	const selection = setupSelection(app, keyboard, clipboard);
+	const updateDisplays = setupToolbar(
+		app,
+		video.layout,
+		pointer.setTrackpad,
+		home.open
+	);
 	const files = createFiles(app);
 	const mic = createMic(app, () => void audio.start());
 	const awake = createAwake();
 	const autoKeyboard = setupAutoKeyboard(app);
-	const back = setupBack(app, [settings.close, hideKeyboard, files.close]);
+	const swipes = setupBack(app, [
+		home.close,
+		settings.close,
+		hideKeyboard,
+		files.close,
+	]);
 
 	const offscreen = canvas.transferControlToOffscreen();
 	post(
@@ -175,6 +196,8 @@ function main() {
 				updateDisplays(m.displays);
 				resize.setup(m.resize);
 				push.setup(m.push);
+				home.setup(!!m.home);
+				selection.setup(!!m.home);
 				settings.setReadOnly(app.readOnly);
 				settings.setPush(!!m.push);
 				settings.setSize(m.w, m.h);
@@ -209,6 +232,15 @@ function main() {
 				break;
 			case 'field':
 				autoKeyboard.answer(m.n, m.on);
+				break;
+			case 'selected':
+				selection.answer(m);
+				break;
+			case 'pressed':
+				selection.pressed(m.n, m.on);
+				break;
+			case 'pull':
+				pull.answer(m.on);
 				break;
 			case 'mic':
 				if (!m.on) mic.stop();
