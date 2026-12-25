@@ -137,7 +137,7 @@ function main() {
 	const awake = createAwake();
 	const autoKeyboard = setupAutoKeyboard(app);
 	const swipes = setupBack(app, [
-		home.close,
+		home.back,
 		settings.close,
 		hideKeyboard,
 		files.close,

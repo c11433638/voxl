@@ -3,6 +3,7 @@
 //! (web/src/client/home.ts).
 
 use crate::gesture::{is_browser, is_terminal};
+use crate::shortcuts::{now, Shortcuts};
 use crate::windows::Windows;
 use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
@@ -43,6 +44,7 @@ struct App {
 struct Home {
     display: Option<String>,
     apps: Mutex<Option<(Instant, Arc<Apps>)>>,
+    shortcuts: Shortcuts,
 }
 
 #[derive(Default)]
@@ -332,11 +334,13 @@ impl Home {
         let programs: Vec<_> = apps
             .list
             .iter()
-            .map(|a| serde_json::json!({"id": a.id, "name": a.name, "common": a.common, "icon": apps.icons.contains_key(&a.id)}))
+            .map(|a| serde_json::json!({"id": a.id, "name": a.name, "icon": apps.icons.contains_key(&a.id)}))
             .collect();
+        let ids: Vec<_> = apps.list.iter().map(|a| (&*a.id, a.common)).collect();
+        let (shortcuts, chosen) = self.shortcuts.first(&ids, now());
         let (count, current) = windows.workspaces();
         Ok(
-            serde_json::json!({"windows": open, "apps": programs, "workspaces": count, "workspace": current}),
+            serde_json::json!({"windows": open, "apps": programs, "shortcuts": shortcuts, "chosen": chosen, "workspaces": count, "workspace": current}),
         )
     }
 
@@ -349,6 +353,7 @@ impl Home {
             .find(|a| a.id == id)
             .ok_or("no such program")?;
         let windows = Windows::open(self.display.as_deref())?;
+        self.shortcuts.started(id, now());
         let mut open = windows.switchable().into_iter();
         if let Some(w) = open.find(|&w| app.owns(&windows.class(w))) {
             windows.activate(w);
@@ -537,6 +542,7 @@ pub fn router(display: Option<String>) -> Router {
     let home = Arc::new(Home {
         display,
         apps: Mutex::new(None),
+        shortcuts: Shortcuts::load(),
     });
     Router::new()
         .route("/home", get(list))
@@ -609,6 +615,8 @@ enum Act {
     Start(String),
     /// Shows another workspace.
     Workspace(u32),
+    /// Which programs to show first; none for those started most.
+    Shortcuts(Vec<String>),
 }
 
 async fn act(State(home): State<Arc<Home>>, Json(act): Json<Act>) -> Response {
@@ -631,6 +639,7 @@ async fn act(State(home): State<Arc<Home>>, Json(act): Json<Act>) -> Response {
                 }
                 windows.show_workspace(n);
             }
+            Act::Shortcuts(ids) => home.shortcuts.choose(ids)?,
         }
         Ok(())
     });

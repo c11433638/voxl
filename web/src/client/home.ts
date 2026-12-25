@@ -17,13 +17,18 @@ interface Listed {
 	workspaces: number;
 	/** The one that shows now. */
 	workspace: number;
-	apps: { id: string; name: string; common: boolean; icon: boolean }[];
+	apps: { id: string; name: string; icon: boolean }[];
+	/** The programs to show first, by id. */
+	shortcuts: string[];
+	/** Whether someone picked them; else they are the ones started most. */
+	chosen: boolean;
 }
 type Act =
 	| { activate: number }
 	| { close: number }
 	| { start: string }
-	| { workspace: number };
+	| { workspace: number }
+	| { shortcuts: string[] };
 
 /** How far a card has to be swiped up to close its window (CSS px). */
 const CLOSE_PX = 90;
@@ -48,6 +53,7 @@ const query = (path: string, more: Record<string, string | number> = {}) => {
 	return `home${path}?${q}`;
 };
 
+/** Says whether it worked, and tells the person if not. */
 async function act(what: Act) {
 	try {
 		const r = await fetch(query('/act'), {
@@ -56,11 +62,17 @@ async function act(what: Act) {
 			body: JSON.stringify(what),
 		});
 		if (!r.ok) throw new Error(await r.text());
+		return true;
 	} catch (err) {
 		console.warn('[voxl] home', err);
 		notice(
-			'start' in what ? '这个程序没能打开。' : '没能切换,窗口可能已经关闭。'
+			'start' in what
+				? '这个程序没能打开。'
+				: 'shortcuts' in what
+					? '没能保存,请检查网络后重试。'
+					: '没能切换,窗口可能已经关闭。'
 		);
+		return false;
 	}
 }
 
@@ -70,6 +82,22 @@ const make = (tag: string, name: string, text = '') => {
 	e.textContent = text;
 	return e;
 };
+
+/** The programs to show first, and the others. */
+const split = ({ apps, shortcuts }: Listed) => [
+	shortcuts.flatMap((id) => apps.filter((a) => a.id === id)),
+	apps.filter((a) => !shortcuts.includes(a.id)),
+];
+
+/** A button as wide as the row lets it be. */
+function wide(text: string, tapped: (b: HTMLElement) => void) {
+	const b = document.createElement('button');
+	b.type = 'button';
+	b.className = 'h-wide';
+	b.textContent = text;
+	b.addEventListener('click', () => tapped(b));
+	return b;
+}
 
 /** An icon, or the first letter of the name where there is none. */
 function icon(name: string, src: string | null) {
@@ -250,7 +278,7 @@ export function setupHome(app: App) {
 		return c;
 	}
 
-	function program(a: Listed['apps'][number]) {
+	function program(a: Listed['apps'][number], tapped: () => void) {
 		const b = document.createElement('button');
 		b.type = 'button';
 		b.className = 'h-app';
@@ -258,8 +286,72 @@ export function setupHome(app: App) {
 			icon(a.name, a.icon ? query('/icon', { app: a.id }) : null),
 			make('span', 'h-name', a.name)
 		);
-		b.addEventListener('click', () => pick({ start: a.id }));
+		b.addEventListener('click', tapped);
 		return b;
+	}
+
+	/** The shortcuts, and buttons for the other programs and for picking the shortcuts. */
+	function showPrograms(all: Listed) {
+		const start = (a: Listed['apps'][number]) =>
+			program(a, () => pick({ start: a.id }));
+		const [first, others] = split(all);
+		const row = make('div', 'h-row');
+		if (others.length)
+			row.append(
+				wide('全部程序', (b) => {
+					b.remove();
+					programs.append(...others.map(start));
+				})
+			);
+		row.append(wide('自定义', () => edit(all)));
+		programs.replaceChildren(...first.map(start), row);
+	}
+
+	/** All programs, to pick the shortcuts from: tapped ones get numbers, in that order. */
+	function edit(all: Listed) {
+		list.classList.add('editing');
+		list.scrollTop = 0;
+		let picked = [...all.shortcuts];
+		const apps = split(all).flat();
+		const buttons = apps.map((a) =>
+			program(a, () => {
+				picked = picked.includes(a.id)
+					? picked.filter((id) => id !== a.id)
+					: [...picked, a.id];
+				number();
+			})
+		);
+		function number() {
+			apps.forEach(({ id }, i) => {
+				const n = picked.indexOf(id) + 1;
+				buttons[i].setAttribute('aria-pressed', String(n > 0));
+				buttons[i].dataset.n = `${n}`;
+			});
+		}
+		number();
+		const save = async (shortcuts: string[]) => {
+			const mine = turn;
+			if ((await act({ shortcuts })) && mine === turn) void fill();
+		};
+		const row = make('div', 'h-row');
+		row.append(
+			wide('按常用自动排', () => void save([])),
+			wide('完成', () => {
+				// Unchanged, they go on following what is started.
+				if (`${picked}` === `${all.shortcuts}`) void fill();
+				else void save(picked);
+			})
+		);
+		const head = make('div', 'h-edit');
+		head.append(
+			make(
+				'p',
+				'',
+				`点图标选中或取消,数字是顺序。${all.chosen ? '' : '现在按常用自动排。'}`
+			),
+			row
+		);
+		programs.replaceChildren(head, ...buttons);
 	}
 
 	/** A button for each workspace, with how many windows are on it. */
@@ -284,6 +376,7 @@ export function setupHome(app: App) {
 		const mine = ++turn;
 		list.hidden = !windows;
 		list.scrollTop = 0;
+		list.classList.remove('editing');
 		cards.replaceChildren(make('p', 'h-empty', '正在读取…'));
 		spaces.replaceChildren();
 		if (!windows) return;
@@ -307,24 +400,13 @@ export function setupHome(app: App) {
 				...Array.from({ length: all.workspaces }, (_, n) => space(n, all))
 			);
 		empty();
-		const more = document.createElement('button');
-		more.type = 'button';
-		more.className = 'h-more';
-		more.textContent = '全部程序';
-		const others = all.apps.filter((a) => !a.common);
-		more.addEventListener('click', () =>
-			more.replaceWith(...others.map(program))
-		);
-		programs.replaceChildren(
-			...all.apps.filter((a) => a.common).map(program),
-			...(others.length ? [more] : [])
-		);
+		showPrograms(all);
 	}
 
-	// Empty places close it too, but not a near miss between the tools.
+	// Empty places close it too, but not a near miss between the tools or while picking.
 	sheet.addEventListener('click', (e) => {
 		const t = e.target as Element;
-		if (t.closest(DONE) || !t.closest('button, header')) close();
+		if (t.closest(DONE) || !t.closest('button, header, .editing')) close();
 	});
 
 	setupBall(ball, () => {
@@ -335,7 +417,12 @@ export function setupHome(app: App) {
 	});
 
 	return {
-		close,
+		/** From picking shortcuts back to the rest, from there to the desktop. */
+		back() {
+			if (sheet.hidden || !list.classList.contains('editing')) return close();
+			void fill();
+			return true;
+		},
 		/** From each hello: whether the server can do this. */
 		setup(can: boolean) {
 			const had = windows;

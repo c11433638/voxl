@@ -1244,7 +1244,7 @@
 			}
 			.h-apps {
 				display: grid;
-				grid-template-columns: repeat(4, 1fr);
+				grid-template-columns: repeat(5, 1fr);
 				gap: 18px 4px;
 				padding: 16px 12px;
 			}
@@ -1264,12 +1264,52 @@
 				overflow-wrap: anywhere;
 				text-align: center;
 			}
-			#home .h-more {
+			.h-row {
+				display: flex;
 				grid-column: 1 / -1;
-				padding: 12px;
+				gap: 8px;
+			}
+			#home .h-wide {
+				flex: 1;
+				padding: 12px 4px;
 				border-radius: 10px;
 				background: #ffffff1a;
 				font-size: 15px;
+			}
+			/* Picking the shortcuts. */
+			.editing :is(.h-spaces, .h-cards) {
+				display: none;
+			}
+			.h-edit {
+				position: sticky;
+				top: -8px;
+				z-index: 1;
+				grid-column: 1 / -1;
+				margin: -16px -12px 0;
+				padding: 8px 12px 12px;
+				background: #1b2029;
+			}
+			.h-edit p {
+				margin: 0 0 10px;
+			}
+			#home .h-edit .h-wide:last-child {
+				background: #3f6c9c;
+			}
+			.editing .h-app {
+				position: relative;
+			}
+			.editing .h-app[aria-pressed='false'] {
+				opacity: 0.55;
+			}
+			.editing .h-app[aria-pressed='true']::after {
+				content: attr(data-n);
+				position: absolute;
+				top: -7px;
+				left: calc(50% + 16px);
+				min-width: 22px;
+				border-radius: 11px;
+				background: #0a84ff;
+				font: 600 13px/22px var(--font);
 			}
 			/* The menu for selected text (selection.ts). */
 			#selection {

@@ -50,6 +50,8 @@ mod record;
 #[cfg(target_os = "linux")]
 mod screen;
 mod server;
+#[cfg(target_os = "linux")]
+mod shortcuts;
 mod tls;
 mod tuning;
 mod video;
