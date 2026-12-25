@@ -1,7 +1,9 @@
-// What phones have for switching programs: a floating button brings up the workspaces, cards
-// of the open windows and the programs to start (src/home.rs). It can be dragged anywhere
-// along the sides; the bottom of the screen is left to the iPhone's own swipes.
+// What phones have instead of the toolbar: a floating button brings up a sheet with the
+// toolbar's buttons, the workspaces, cards of the open windows and the programs to start
+// (src/home.rs). It can be dragged anywhere along the sides; the bottom of the screen is
+// left to the iPhone's own swipes.
 import type { App } from './app';
+import { el } from './app';
 import { notice } from './notice';
 
 interface Listed {
@@ -25,11 +27,17 @@ type Act =
 
 /** How far a card has to be swiped up to close its window (CSS px). */
 const CLOSE_PX = 90;
+/** Less will do for a quick one (CSS px, and px per ms). */
+const FLICK_PX = 30;
+const FLICK_SPEED = 0.3;
 const SLOP = 8;
 /** Between the button's highest and lowest place and the screen's edges, its own height
  * included (index.html has the same). */
 const TOP = 56;
 const BOTTOM = 128;
+
+/** What in the sheet ends its use: the cross, the toolbar's buttons and the displays. */
+const DONE = '#home-close, .ib, .option';
 
 /** localStorage key of the button's place: the side, and from 0 (top) to 1 (bottom). */
 const KEY = 'voxl-ball';
@@ -139,29 +147,24 @@ function setupBall(ball: HTMLElement, tapped: () => void) {
 
 export function setupHome(app: App) {
 	const phone = matchMedia('(pointer: coarse)').matches;
-	const ball = document.createElement('button');
-	ball.id = 'home-ball';
-	ball.type = 'button';
-	ball.title = '切换程序';
-	ball.setAttribute('aria-label', '切换程序');
-	ball.hidden = true;
-	ball.append(app.tools.querySelector('#home-btn svg')!.cloneNode(true));
-	const sheet = document.createElement('section');
-	sheet.id = 'home';
-	sheet.hidden = true;
+	const ball = el('home-ball');
+	const sheet = el('home');
+	const list = sheet.querySelector<HTMLElement>('.h-list')!;
 	const spaces = make('div', 'h-spaces');
 	const cards = make('div', 'h-cards');
 	const programs = make('div', 'h-apps');
-	sheet.append(spaces, cards, programs);
-	document.body.append(ball, sheet);
-	let on = false;
+	list.append(spaces, cards, programs);
+	if (phone) sheet.querySelector('header')!.prepend(app.tools);
+	ball.hidden = !phone;
+	/** Whether the server can switch windows; without, the sheet has just the tools. */
+	let windows = false;
 	/** Counts openings, so a late answer to an earlier one is dropped. */
 	let turn = 0;
 
 	function close() {
 		if (sheet.hidden) return false;
 		sheet.hidden = true;
-		ball.hidden = !on;
+		ball.hidden = false;
 		turn++;
 		return true;
 	}
@@ -198,44 +201,52 @@ export function setupHome(app: App) {
 		view.append(img);
 		c.append(head, view);
 
-		// Sideways the browser scrolls the row; up is for the card.
-		let from: { x: number; y: number } | null = null;
+		// Swiped up, it closes the window. Not with pointer events: iPhones cancel those for
+		// scrolling, even in a direction that touch-action forbids (WebKit bugs 203335 and
+		// 232545). Of touches, they let a page take over only from the first move on.
+		let from: { x: number; y: number; at: number } | null = null;
+		let mine: boolean | null = null;
 		let up = 0;
-		let swiped = false;
 		const settle = () => {
 			from = null;
 			up = 0;
 			c.style.transform = c.style.opacity = '';
 		};
-		c.addEventListener('pointerdown', (e) => {
-			from = { x: e.clientX, y: e.clientY };
-			swiped = false;
+		c.addEventListener('touchstart', (e) => {
+			const { clientX: x, clientY: y } = e.touches[0];
+			if (e.touches.length === 1) from = { x, y, at: e.timeStamp };
+			else settle();
+			mine = null;
 		});
-		c.addEventListener('pointermove', (e) => {
-			if (!from) return;
-			const dy = from.y - e.clientY;
-			if (!swiped) {
-				if (dy < SLOP || dy < Math.abs(e.clientX - from.x)) return;
-				swiped = true;
-				c.setPointerCapture(e.pointerId);
-			}
-			up = Math.max(0, dy);
-			c.style.transform = `translateY(${-up}px)`;
-			c.style.opacity = `${Math.max(0.2, 1 - up / 300)}`;
-		});
-		c.addEventListener('pointerup', () => {
-			if (up > CLOSE_PX) {
-				c.remove();
-				empty();
-				void act({ close: w.id });
+		c.addEventListener(
+			'touchmove',
+			(e) => {
+				if (!from) return;
+				const dy = from.y - e.touches[0].clientY;
+				mine ??= dy > Math.abs(e.touches[0].clientX - from.x);
+				if (!mine) return;
+				e.preventDefault();
+				up = Math.max(0, dy);
+				c.style.transform = `translateY(${-up}px)`;
+				c.style.opacity = `${Math.max(0.2, 1 - up / 300)}`;
+			},
+			{ passive: false }
+		);
+		c.addEventListener('touchend', (e) => {
+			if (from && mine) {
+				// Of what was taken over, no click may follow.
+				e.preventDefault();
+				const speed = up / Math.max(1, e.timeStamp - from.at);
+				if (up > CLOSE_PX || (up > FLICK_PX && speed > FLICK_SPEED)) {
+					c.remove();
+					empty();
+					void act({ close: w.id });
+				} else if (up <= SLOP) pick({ activate: w.id });
 			}
 			settle();
 		});
-		c.addEventListener('pointercancel', settle);
-		c.addEventListener('click', () => {
-			if (!swiped) pick({ activate: w.id });
-			swiped = false;
-		});
+		c.addEventListener('touchcancel', settle);
+		c.addEventListener('click', () => pick({ activate: w.id }));
 		return c;
 	}
 
@@ -252,82 +263,84 @@ export function setupHome(app: App) {
 	}
 
 	/** A button for each workspace, with how many windows are on it. */
-	function space(n: number, list: Listed) {
+	function space(n: number, all: Listed) {
 		const b = document.createElement('button');
 		b.type = 'button';
 		b.className = 'h-space';
-		const count = list.windows.filter((w) => w.workspace === n).length;
+		const count = all.windows.filter((w) => w.workspace === n).length;
 		b.append(
 			`工作区 ${n + 1}`,
 			make('span', 'h-count', count ? `${count} 个窗口` : '空')
 		);
-		b.setAttribute('aria-pressed', String(n === list.workspace));
+		b.setAttribute('aria-pressed', String(n === all.workspace));
 		b.addEventListener('click', () =>
-			n === list.workspace ? close() : pick({ workspace: n })
+			n === all.workspace ? close() : pick({ workspace: n })
 		);
 		return b;
 	}
 
-	async function open() {
-		if (!on || !sheet.hidden) return;
+	/** The tools work at once and whatever comes of this. */
+	async function fill() {
 		const mine = ++turn;
-		app.kbd.blur();
-		sheet.hidden = false;
-		ball.hidden = true;
-		sheet.scrollTop = 0;
+		list.hidden = !windows;
+		list.scrollTop = 0;
 		cards.replaceChildren(make('p', 'h-empty', '正在读取…'));
 		spaces.replaceChildren();
-		let list: Listed;
+		if (!windows) return;
+		let all: Listed;
 		try {
 			const r = await fetch(query(''));
 			if (!r.ok) throw new Error(await r.text());
-			list = await r.json();
+			all = await r.json();
 		} catch {
 			if (mine !== turn) return;
-			close();
-			notice('没能读取窗口列表,请检查网络后重试。');
+			cards.replaceChildren(
+				make('p', 'h-empty', '没能读取窗口列表,请检查网络后重试。')
+			);
 			return;
 		}
 		if (mine !== turn) return;
-		cards.replaceChildren(...list.windows.map(card));
+		cards.replaceChildren(...all.windows.map(card));
 		cards.scrollLeft = 0;
-		if (list.workspaces > 1)
+		if (all.workspaces > 1)
 			spaces.replaceChildren(
-				...Array.from({ length: list.workspaces }, (_, n) => space(n, list))
+				...Array.from({ length: all.workspaces }, (_, n) => space(n, all))
 			);
 		empty();
 		const more = document.createElement('button');
 		more.type = 'button';
 		more.className = 'h-more';
 		more.textContent = '全部程序';
-		const others = list.apps.filter((a) => !a.common);
+		const others = all.apps.filter((a) => !a.common);
 		more.addEventListener('click', () =>
 			more.replaceWith(...others.map(program))
 		);
 		programs.replaceChildren(
-			...list.apps.filter((a) => a.common).map(program),
+			...all.apps.filter((a) => a.common).map(program),
 			...(others.length ? [more] : [])
 		);
 	}
 
+	// Empty places close it too, but not a near miss between the tools.
 	sheet.addEventListener('click', (e) => {
-		if (!(e.target as Element).closest('button')) close();
+		const t = e.target as Element;
+		if (t.closest(DONE) || !t.closest('button, header')) close();
 	});
 
-	setupBall(ball, () => void open());
+	setupBall(ball, () => {
+		app.kbd.blur();
+		sheet.hidden = false;
+		ball.hidden = true;
+		void fill();
+	});
 
 	return {
-		open: () => void open(),
 		close,
 		/** From each hello: whether the server can do this. */
 		setup(can: boolean) {
-			on = can && phone && !app.readOnly;
-			app.tools.classList.toggle('home', on);
-			if (on) ball.hidden = !sheet.hidden;
-			else {
-				close();
-				ball.hidden = true;
-			}
+			const had = windows;
+			windows = can && !app.readOnly;
+			if (windows !== had && !sheet.hidden) void fill();
 		},
 	};
 }

@@ -272,6 +272,17 @@ fn load_apps() -> Apps {
 impl App {
     /// Whether a window of this class (in lower case) is this program's.
     fn owns(&self, class: &[String]) -> bool {
+        let id = self.id.to_lowercase();
+        if class.contains(&id) {
+            return true;
+        }
+        // Chromium's web apps: their first class is their .desktop file's name, whatever
+        // StartupWMClass that has, or this class. The second is the browser's, which they
+        // are not to be taken for.
+        let first = class.first().map_or("", |c| c);
+        if first.starts_with("chrome-") || first.starts_with("crx_") {
+            return first == self.class;
+        }
         let any = |test: fn(&str) -> bool| class.iter().any(|c| test(c));
         match self.id.as_str() {
             TERMINAL => return any(is_terminal),
@@ -285,9 +296,7 @@ impl App {
             return class.contains(&self.class);
         }
         let command = self.exec[0].rsplit('/').next().unwrap_or("");
-        class
-            .iter()
-            .any(|c| *c == self.id.to_lowercase() || c == command)
+        class.iter().any(|c| c == command)
     }
 }
 
@@ -386,10 +395,16 @@ fn launch(
         c.args(&exec[1..]);
         c
     };
+    // Snaps have a home directory of their own and would look in there for the key to the
+    // display. Few sessions name the file, since other programs find it by themselves.
+    let key = std::env::var_os("XAUTHORITY");
+    let key = key.unwrap_or_else(|| home_dir().join(".Xauthority").into());
     if let Some(env) = session {
         let sound = std::env::var_os("PULSE_SERVER");
         command.env_clear().envs(sound.map(|s| ("PULSE_SERVER", s)));
-        command.envs(env);
+        command.env("XAUTHORITY", key).envs(env);
+    } else {
+        command.env("XAUTHORITY", key);
     }
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("VOXL_") {
@@ -659,7 +674,7 @@ mod tests {
             (app.name.as_str(), &app.exec[..]),
             ("名", &["/bin/a".to_string()][..])
         );
-        assert!(app.browser && app.owns(&["x".into(), "crx_a".into()]) && !app.owns(&["a".into()]));
+        assert!(app.browser && app.owns(&["x".into(), "crx_a".into()]) && !app.owns(&["b".into()]));
         assert!(entry("b", "").unwrap().owns(&["b".into()]));
         for no in [
             "NoDisplay=true",
@@ -670,6 +685,21 @@ mod tests {
             assert_eq!(entry("c", no), None);
         }
         assert!(entry("c", "OnlyShowIn=XFCE;").is_some());
+    }
+
+    #[test]
+    fn tells_web_apps_from_their_browser() {
+        let muse = entry("chrome-abc-Default", "StartupWMClass=crx_abc").unwrap();
+        let other = entry("chrome-xyz-Default", "StartupWMClass=crx_xyz").unwrap();
+        let chromium = entry("chromium_chromium", "StartupWMClass=chromium").unwrap();
+        let preferred = entry(BROWSER, "").unwrap();
+        for first in ["chrome-abc-default", "crx_abc"] {
+            let class = [first.to_string(), "chromium".into()];
+            assert!(muse.owns(&class));
+            assert!(!other.owns(&class) && !chromium.owns(&class) && !preferred.owns(&class));
+        }
+        let class = ["chromium".to_string(), "chromium".into()];
+        assert!(chromium.owns(&class) && preferred.owns(&class) && !muse.owns(&class));
     }
 
     #[test]

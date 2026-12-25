@@ -402,7 +402,8 @@ on-screen keyboard. On an iPhone's home screen, a swipe from the left edge goes 
 on the desktop.
 A tap in a text field brings the keyboard up (on Linux desktops), and holding its space bar
 moves the desktop's text cursor on iPhones.
-The toolbar's trackpad button switches to trackpad mode, which works like a laptop's
+The toolbar's buttons are in the sheet of the round button that floats at the side.
+Its trackpad button switches to trackpad mode, which works like a laptop's
 trackpad: one finger moves a cursor from where it is (farther the faster it moves), a
 tap clicks and a two-finger tap right clicks where the cursor is, and press and hold,
 then move, drags. The whole screen is the trackpad, and the browser remembers the mode.

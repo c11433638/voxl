@@ -4,10 +4,12 @@
 import { cmd } from '../protocol';
 import type { App } from './app';
 import { installed } from './app';
-import { EDGE } from './touch';
+import { AXIS_RATIO, BACK_PX, EDGE } from './touch';
 
 const BACK_BUTTON = 8;
 const FORWARD_BUTTON = 9;
+/** What lies over the desktop and gets the touches in its place. */
+const PANELS = '#home, #files, #settings, #logins';
 
 /** `closers` each close something and say whether it was open, topmost first. */
 export function setupBack(app: App, closers: (() => boolean)[]) {
@@ -26,6 +28,30 @@ export function setupBack(app: App, closers: (() => boolean)[]) {
 			},
 			{ passive: false }
 		);
+		let from: Touch | null = null;
+		window.addEventListener(
+			'touchstart',
+			(e) => {
+				const t = e.target as Element;
+				const first = e.touches[0];
+				from =
+					e.touches.length === 1 && first.clientX < EDGE && t.closest(PANELS)
+						? first
+						: null;
+				// Safari's gesture again.
+				if (from && !t.closest('button, a, input, select, label'))
+					e.preventDefault();
+			},
+			{ passive: false }
+		);
+		window.addEventListener('touchend', (e) => {
+			if (!from) return;
+			const dx = e.changedTouches[0].clientX - from.clientX;
+			const dy = e.changedTouches[0].clientY - from.clientY;
+			from = null;
+			if (dx > BACK_PX && dx > AXIS_RATIO * Math.abs(dy))
+				closers.some((close) => close());
+		});
 	}
 	const press = (button: number) => {
 		if (!app.desk.w) return;

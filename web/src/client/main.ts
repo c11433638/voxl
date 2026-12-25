@@ -131,12 +131,7 @@ function main() {
 	const hideKeyboard = setupSoftKeys(app, keyboard, pointer.depth);
 	const home = setupHome(app);
 	const selection = setupSelection(app, keyboard, clipboard);
-	const updateDisplays = setupToolbar(
-		app,
-		video.layout,
-		pointer.setTrackpad,
-		home.open
-	);
+	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
 	const files = createFiles(app);
 	const mic = createMic(app, () => void audio.start());
 	const awake = createAwake();

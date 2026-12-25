@@ -1,12 +1,11 @@
-// Toolbar (top right on hover; bottom right behind a handle, see handle.ts, on touch devices):
-// display picker, on-screen keyboard, trackpad mode, files, microphone and fullscreen
-// buttons.
+// Toolbar (top right on hover; part of the floating button's sheet, see home.ts, on touch
+// devices): display picker, on-screen keyboard, trackpad mode, files, microphone and
+// fullscreen buttons.
 import { cmd } from '../protocol';
 import type { Hello } from '../protocol';
 import type { App } from './app';
 import { keyboardIsUp, raiseKeyboard } from './autokeyboard';
 import { el } from './app';
-import { setupHandle } from './handle';
 
 /** localStorage key that remembers trackpad mode on this device. */
 const TRACKPAD_KEY = 'voxl-trackpad';
@@ -14,14 +13,12 @@ const TRACKPAD_KEY = 'voxl-trackpad';
 export function setupToolbar(
 	app: App,
 	onFullscreenChange: () => void,
-	onTrackpad: (on: boolean) => void,
-	onHome: () => void
+	onTrackpad: (on: boolean) => void
 ) {
 	const { tools, kbd } = app;
 	const kbBtn = el<HTMLButtonElement>('kb-btn');
 	const tpBtn = el<HTMLButtonElement>('tp-btn');
 	const fsBtn = el<HTMLButtonElement>('fs-btn');
-	const homeBtn = el<HTMLButtonElement>('home-btn');
 	const picker = el('display-picker');
 	const displayBtn = el<HTMLButtonElement>('display-btn');
 	const displayLabel = el('display-label');
@@ -124,12 +121,11 @@ export function setupToolbar(
 		clearTimeout(hideTimer);
 		if (ms) hideTimer = setTimeout(() => tools.classList.remove('show'), ms);
 	}
-	// Touch devices show the toolbar with its handle; mice reveal it near the top edge.
+	// Touch devices show the toolbar in the sheet; mice reveal it near the top edge.
 	const touch = matchMedia('(pointer: coarse)').matches;
 	if (touch) {
 		tools.classList.add('touch');
 		show(0);
-		setupHandle(app, [kbBtn, fsBtn, homeBtn, el('files-btn')]);
 	} else
 		document.addEventListener('pointermove', (e) => {
 			if (
@@ -143,7 +139,6 @@ export function setupToolbar(
 	for (const b of tools.querySelectorAll('button, [role="listbox"]'))
 		b.addEventListener('pointerdown', (e) => e.stopPropagation());
 
-	homeBtn.addEventListener('click', onHome);
 	kbBtn.addEventListener('click', () => {
 		if (keyboardIsUp(kbd)) {
 			kbd.blur();

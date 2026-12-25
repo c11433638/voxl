@@ -230,45 +230,17 @@
 				opacity: 1;
 				pointer-events: auto;
 			}
+			/* In the sheet of phones (home.ts): larger, with names. */
 			#tools.touch {
-				top: auto;
-				bottom: 12px;
-			}
-			#tools.touch.away {
-				visibility: hidden;
-				pointer-events: none;
-			}
-			/* Easy to hit, but only the narrow bar in it covers the desktop. */
-			#tools-handle {
-				position: fixed;
-				right: 0;
-				top: calc(var(--place) * (100dvh - 64px));
-				z-index: 3;
-				width: 20px;
-				height: 64px;
+				position: static;
+				flex: 1;
+				flex-wrap: wrap;
 				padding: 0;
 				border: 0;
-				background: transparent;
-				touch-action: none;
-				-webkit-tap-highlight-color: transparent;
-			}
-			#tools-handle::after {
-				content: '';
-				position: absolute;
-				right: 3px;
-				top: 10px;
-				width: 5px;
-				height: 44px;
-				border-radius: 3px;
-				background: rgba(150, 150, 150, 0.6);
-				box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
-			}
-			/* Red while the microphone is live. */
-			body:has(#tools.mic-on) #tools-handle::after {
-				background: var(--negative);
-			}
-			#tools-handle[hidden] {
-				display: none;
+				background: none;
+				box-shadow: none;
+				-webkit-backdrop-filter: none;
+				backdrop-filter: none;
 			}
 
 			/* Display picker: the app's Select, with a ghost trigger like the composer's pickers. */
@@ -325,6 +297,10 @@
 			#display-btn:disabled svg.i {
 				color: var(--text-muted);
 			}
+			#tools.touch #display-picker {
+				flex: 0 0 100%;
+				order: 1;
+			}
 			#tools.touch #display-btn {
 				height: 40px;
 				padding: 0 8px;
@@ -347,22 +323,10 @@
 				transform-origin: top left;
 				animation: menu-in 0.15s cubic-bezier(0.23, 1, 0.32, 1);
 			}
-			#tools.touch #display-menu {
-				top: auto;
-				bottom: calc(100% + 8px);
-				transform-origin: bottom left;
-				animation-name: menu-in-up;
-			}
 			@keyframes menu-in {
 				from {
 					opacity: 0;
 					transform: translateY(-8px) scale(0.95);
-				}
-			}
-			@keyframes menu-in-up {
-				from {
-					opacity: 0;
-					transform: translateY(8px) scale(0.95);
 				}
 			}
 			@media (prefers-reduced-motion: reduce) {
@@ -441,23 +405,31 @@
 				height: 24px;
 			}
 			#tools.touch .ib {
-				width: 40px;
-				height: 40px;
+				flex: 1 0 44px;
+				width: auto;
+				height: 60px;
+				align-content: center;
+				gap: 6px;
+				border-radius: 10px;
+				color: inherit;
+				font: 12px/1 var(--font);
+			}
+			#tools.touch .ib::after {
+				content: attr(data-label);
 			}
 			#tools.touch .ib svg.i {
-				width: 20px;
-				height: 20px;
+				width: 24px;
+				height: 24px;
+				color: inherit;
 			}
 			#kb-btn,
 			#tp-btn,
-			#home-btn,
 			#files-btn,
 			#mic-btn {
 				display: none !important;
 			}
 			#tools.touch #kb-btn,
 			#tools.touch #tp-btn,
-			#tools.home #home-btn,
 			#tools.files #files-btn,
 			#tools.mic #mic-btn {
 				display: inline-grid !important;
@@ -470,6 +442,9 @@
 			#tp-btn.on,
 			#tp-btn.on:hover {
 				background: var(--state-pressed);
+			}
+			#tools.touch #tp-btn.on {
+				background: #3f6c9c;
 			}
 			/* While the microphone is live the toolbar stays up as a recording indicator. */
 			#tools.mic-on {
@@ -491,7 +466,14 @@
 			#mic-btn.on:hover svg.i {
 				color: var(--negative);
 			}
-			#mic-btn.err svg.i {
+			#tools.touch #mic-btn.on {
+				background: var(--negative);
+			}
+			#tools.touch #mic-btn.on svg.i {
+				color: #fff;
+			}
+			#mic-btn.err svg.i,
+			#tools.touch #mic-btn.err svg.i {
 				color: var(--negative);
 			}
 
@@ -892,6 +874,10 @@
 				line-height: 1;
 				color: var(--icon-default);
 			}
+			#tools.touch #settings-btn span {
+				font-size: 27px;
+				line-height: 24px;
+			}
 			#settings {
 				position: fixed;
 				top: 52px;
@@ -902,6 +888,32 @@
 				max-height: calc(100dvh - 72px);
 				overflow: auto;
 				box-sizing: border-box;
+			}
+			#settings header {
+				position: sticky;
+				top: -12px;
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				margin: -12px 0 0;
+				padding: 6px 0;
+				background: #192435;
+				font-size: 16px;
+			}
+			#settings header button {
+				display: grid;
+				place-content: center;
+				width: 40px;
+				height: 40px;
+				padding: 0;
+				border: 0;
+				border-radius: 50%;
+				background: #ffffff1f;
+			}
+			#settings header svg {
+				width: 20px;
+				height: 20px;
+				color: #fff;
 			}
 			#settings label {
 				display: flex;
@@ -1046,8 +1058,8 @@
 			.notice a {
 				color: #9ecbff;
 			}
-			/* Switching programs on phones (home.ts): a button that floats at one side. The bottom
-			 * of the screen is where iPhones take swipes for themselves. */
+			/* Tools and switching programs on phones (home.ts): a button that floats at one side.
+			 * The bottom of the screen is where iPhones take swipes for themselves. */
 			#home-ball {
 				position: fixed;
 				right: 6px;
@@ -1073,6 +1085,11 @@
 			#home-ball.dragged {
 				opacity: 1;
 			}
+			/* The microphone is live. */
+			body:has(#tools.mic-on) #home-ball {
+				background: var(--negative);
+				opacity: 1;
+			}
 			#home-ball svg {
 				width: 22px;
 				height: 22px;
@@ -1087,18 +1104,45 @@
 				position: fixed;
 				inset: 0;
 				z-index: 6;
-				box-sizing: border-box;
-				padding: max(20px, env(safe-area-inset-top, 0px)) 0
-					calc(env(safe-area-inset-bottom, 0px) + 20px);
-				overflow: hidden auto;
+				display: flex;
+				flex-direction: column;
 				background: rgb(20 24 31 / 0.88);
 				-webkit-backdrop-filter: blur(16px);
 				backdrop-filter: blur(16px);
 				color: #fff;
 				font: 13px/1.35 var(--font);
 			}
-			#home[hidden] {
+			#home[hidden],
+			.h-list[hidden] {
 				display: none;
+			}
+			#home header {
+				display: flex;
+				/* Above the list, for the display picker's menu. */
+				z-index: 1;
+				gap: 8px;
+				padding: calc(max(12px, env(safe-area-inset-top, 0px)) + 4px) 12px 12px;
+			}
+			#home #home-close {
+				flex: none;
+				display: grid;
+				place-content: center;
+				width: 44px;
+				height: 44px;
+				margin: 8px 0;
+				border-radius: 50%;
+				background: #ffffff2e;
+			}
+			#home-close svg {
+				width: 22px;
+				height: 22px;
+				color: #fff;
+			}
+			.h-list {
+				flex: 1;
+				min-height: 0;
+				padding: 8px 0 calc(env(safe-area-inset-bottom, 0px) + 20px);
+				overflow: hidden auto;
 			}
 			.h-spaces {
 				display: flex;
@@ -1147,7 +1191,7 @@
 				max-width: 240px;
 				padding: 0;
 				text-align: left;
-				touch-action: pan-x;
+				touch-action: pan-x pan-y;
 			}
 			.h-title {
 				display: flex;
@@ -1462,6 +1506,7 @@
 			<button
 				id="kb-btn"
 				class="ib"
+				data-label="键盘"
 				type="button"
 				title="键盘"
 				aria-label="显示键盘">
@@ -1481,22 +1526,9 @@
 				</svg>
 			</button>
 			<button
-				id="home-btn"
-				class="ib"
-				type="button"
-				title="切换程序"
-				aria-label="切换程序">
-				<svg class="i" viewBox="0 0 24 24" fill="none">
-					<path
-						d="M4 4H10V10H4V4ZM14 4H20V10H14V4ZM4 14H10V20H4V14ZM14 14H20V20H14V14Z"
-						stroke="currentColor"
-						stroke-width="2"
-						stroke-linejoin="round" />
-				</svg>
-			</button>
-			<button
 				id="tp-btn"
 				class="ib"
+				data-label="触控板"
 				type="button"
 				title="触控板模式"
 				aria-label="触控板模式"
@@ -1517,6 +1549,7 @@
 			<button
 				id="mic-btn"
 				class="ib"
+				data-label="麦克风"
 				type="button"
 				title="打开麦克风"
 				aria-label="麦克风"
@@ -1540,6 +1573,7 @@
 			<button
 				id="files-btn"
 				class="ib"
+				data-label="文件"
 				type="button"
 				title="文件"
 				aria-label="文件">
@@ -1555,6 +1589,7 @@
 			<button
 				id="fs-btn"
 				class="ib"
+				data-label="全屏"
 				type="button"
 				title="全屏(浏览器快捷键也发给远端)"
 				aria-label="切换全屏">
@@ -1568,6 +1603,34 @@
 				</svg>
 			</button>
 		</div>
+		<button
+			id="home-ball"
+			type="button"
+			title="工具和程序"
+			aria-label="工具和程序"
+			hidden>
+			<svg class="i" viewBox="0 0 24 24" fill="none">
+				<path
+					d="M4 4H10V10H4V4ZM14 4H20V10H14V4ZM4 14H10V20H4V14ZM14 14H20V20H14V14Z"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linejoin="round" />
+			</svg>
+		</button>
+		<section id="home" aria-label="工具和程序" hidden>
+			<header>
+				<button id="home-close" type="button" aria-label="关闭">
+					<svg class="i" viewBox="0 0 24 24" fill="none">
+						<path
+							d="M8 8L16 16M16 8L8 16"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round" />
+					</svg>
+				</button>
+			</header>
+			<div class="h-list"></div>
+		</section>
 		<div id="files" role="dialog" aria-label="文件">
 			<header>
 				<h2>文件</h2>

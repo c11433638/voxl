@@ -42,9 +42,9 @@ const FOLLOW = 180 / 120;
 /** A swipe that starts this close (CSS px) to the side of the screen and goes this far
  * goes back. */
 export const EDGE = 24;
-const BACK_PX = 60;
+export const BACK_PX = 60;
 /** A swipe this much longer along one axis scrolls along that axis only. */
-const AXIS_RATIO = 2;
+export const AXIS_RATIO = 2;
 
 export interface Hooks {
 	/** Move the remote pointer to a client (CSS pixel) position, to click there. */

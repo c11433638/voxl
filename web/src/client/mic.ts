@@ -2,6 +2,7 @@
 import { Bin, cmd } from '../protocol';
 import type { App } from './app';
 import { el, withVersion } from './app';
+import { notice } from './notice';
 
 const RATE = 48000;
 /** How long the microphone waits for a broken connection to come back. */
@@ -143,6 +144,8 @@ export function createMic(app: App, resumeSound: () => void) {
 				err instanceof DOMException && err.name === 'NotAllowedError'
 					? '麦克风权限被拒绝,请在浏览器里允许'
 					: '没有可用的麦克风';
+			// Phones have put the button out of sight again (home.ts).
+			if (app.tools.classList.contains('touch')) notice(`${btn.title}。`);
 		}
 		starting = false;
 		resumeSound();

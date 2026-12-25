@@ -2,7 +2,7 @@
 // the connection.
 import { cmd, type Tuning, type TuningValues } from '../protocol';
 import type { App } from './app';
-import { installed } from './app';
+import { el, installed } from './app';
 import { EDGE } from './touch';
 import { pickIcon, resetIcon } from './icon';
 import type { Keyboard } from './keyboard';
@@ -89,11 +89,29 @@ export function setupSettings(
 	btn.className = 'ib';
 	btn.title = '设置';
 	btn.setAttribute('aria-label', '设置');
-	btn.textContent = '⚙';
+	btn.dataset.label = '设置';
+	const gear = document.createElement('span');
+	// As text, not as an emoji.
+	gear.textContent = '⚙\uFE0E';
+	btn.append(gear);
 	btn.addEventListener('pointerdown', (e) => e.stopPropagation());
 	const panel = document.createElement('div');
 	panel.id = 'settings';
 	panel.hidden = true;
+	const touch = matchMedia('(pointer: coarse)').matches;
+	if (touch) {
+		// The button that opened it is out of sight by now (home.ts).
+		const head = document.createElement('header');
+		const x = document.createElement('button');
+		x.type = 'button';
+		x.setAttribute('aria-label', '关闭');
+		x.append(el('files-close').querySelector('svg')!.cloneNode(true));
+		x.addEventListener('click', () => {
+			panel.hidden = true;
+		});
+		head.append('设置', x);
+		panel.append(head);
+	}
 
 	const row = (text: string, control: HTMLElement) => {
 		const l = document.createElement('label');
@@ -213,7 +231,6 @@ export function setupSettings(
 	}
 
 	// A phone has no keys for these; a computer's own keyboard does.
-	const touch = matchMedia('(pointer: coarse)').matches;
 	const shortcut = (text: string, keysym: number, shift = false) =>
 		action(text, () => {
 			keyboard.chord(keysym, shift ? ['ctrl', 'shift'] : ['ctrl']);
