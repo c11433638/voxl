@@ -1315,6 +1315,22 @@
 				background: #0a84ff;
 				font: 600 13px/22px var(--font);
 			}
+			/* A phone on its side: the cards are wide there, and leave room for the programs. */
+			@media (orientation: landscape) and (max-height: 500px) {
+				#home header {
+					padding-block: 6px;
+				}
+				.h-cards {
+					min-height: calc(42dvh + 56px);
+					padding-block: 12px 6px;
+				}
+				.h-view {
+					height: 42dvh;
+				}
+				.h-view .h-icon {
+					margin: 22% auto;
+				}
+			}
 			/* The menu for selected text (selection.ts). */
 			#selection {
 				position: fixed;

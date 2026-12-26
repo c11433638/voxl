@@ -84,6 +84,7 @@ export function setupSoftKeys(
 
 	/** The window's height without the keyboard. */
 	let full = window.innerHeight;
+	let width = window.innerWidth;
 	/** How far the desktop is moved, in CSS pixels (0 or less). */
 	let shift = 0;
 	function move(to: number) {
@@ -105,7 +106,8 @@ export function setupSoftKeys(
 	function sync() {
 		const vv = window.visualViewport;
 		const focused = document.activeElement === kbd && !!kbd.dataset.soft;
-		if (!focused) full = window.innerHeight;
+		if (!focused || width !== window.innerWidth) full = window.innerHeight;
+		width = window.innerWidth;
 		const bottom = Math.min(
 			vv ? vv.offsetTop + vv.height : window.innerHeight,
 			full - (virtualKeyboard?.boundingRect.height ?? 0)

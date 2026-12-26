@@ -27,6 +27,7 @@ import { createSession } from './session';
 import { setupSettings } from './settings';
 import { setupSoftKeys } from './softkeys';
 import { setupToolbar } from './toolbar';
+import { setupUpright } from './upright';
 import { createVideo } from './video';
 import { createWatch } from './watch';
 import { createZoom } from './zoom';
@@ -130,6 +131,7 @@ function main() {
 	const keyboard = setupKeyboard(app, clipboard, onInteract);
 	const session = createSession(app);
 	const resize = createResize(app);
+	if (resize.isPhone) setupUpright(app);
 	const push = createPush();
 	const settings = setupSettings(app, keyboard, session, resize, push);
 	const hideKeyboard = setupSoftKeys(app, keyboard, pointer.depth);

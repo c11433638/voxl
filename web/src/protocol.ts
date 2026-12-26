@@ -155,6 +155,8 @@ export const cmd = {
 	mic: (on: boolean) => `mi,${on ? 1 : 0}`,
 	/** Ask for a desktop of this size (dynamic resolution). */
 	resize: (w: number, h: number) => `sz,${w},${h}`,
+	/** For the server's log: a phone's page was off its place by so many pixels. */
+	crooked: (by: number[]) => `of,${by.join()}`,
 	display: (id: number) => `ds,${id}`,
 	keyframe: 'kf',
 	pong: (sent: number) => `po,${sent}`,

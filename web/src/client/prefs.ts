@@ -11,6 +11,9 @@ export interface Prefs {
 	autoKeyboard: boolean;
 	/** Keep the desktop at the size of this browser's window. */
 	follow: boolean;
+	/** Phones: the desktop's size (resize.ts), "1280x720" or how many times the usual one,
+	 * which has the phone's shape and turns with it. */
+	phoneSize: string;
 }
 
 /** The key the first version of the wheel settings used; the rest joined them there. */
@@ -29,6 +32,9 @@ function load(): Prefs {
 		eco: !!saved?.eco,
 		autoKeyboard: saved?.autoKeyboard !== false,
 		follow: !!saved?.follow,
+		phoneSize: /^\d+(x\d+|\.\d+)?$/.test(saved?.phoneSize ?? '')
+			? saved!.phoneSize!
+			: '1',
 	};
 }
 

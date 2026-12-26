@@ -75,6 +75,23 @@ const SIZES: [w: number, h: number][] = [
 	[1920, 1200],
 	[2560, 1440],
 ];
+/** For phones: how many times the usual size, which turns with the phone, and fixed ones. */
+const TIMES: [times: string, text: string][] = [
+	['1', '标准'],
+	['1.25', '内容多一些'],
+	['1.5', '内容更多'],
+	['2', '内容最多'],
+];
+const WIDE = ['1280x720', '1600x900', '1920x1080'];
+const TALL = ['720x1280', '900x1600', '1080x1920'];
+
+function group(label: string, options: HTMLOptionElement[]) {
+	const g = document.createElement('optgroup');
+	g.label = label;
+	g.append(...options);
+	return g;
+}
+const sizeOption = (s: string) => new Option(s.replace('x', '×'), s);
 
 export function setupSettings(
 	app: App,
@@ -139,25 +156,43 @@ export function setupSettings(
 	};
 
 	const sizes = document.createElement('select');
-	sizes.addEventListener('change', () =>
-		resize.pick(
-			sizes.value
-				? (sizes.value.split('x').map(Number) as [number, number])
-				: null
-		)
-	);
+	sizes.addEventListener('change', () => {
+		if (resize.isPhone) resize.pickPhone(sizes.value);
+		else
+			resize.pick(
+				sizes.value
+					? (sizes.value.split('x').map(Number) as [number, number])
+					: null
+			);
+	});
 	row('分辨率', sizes);
 	/** From each hello: the desktop's size now. */
 	function setSize(w: number, h: number) {
 		sizes.parentElement!.hidden = !resize.canPick();
+		if (resize.isPhone) return setPhoneSize();
 		const now = `${w}x${h}`;
 		const list = SIZES.map((s) => s.join('x'));
 		if (!list.includes(now)) list.unshift(now);
 		sizes.replaceChildren(
 			new Option(prefs.follow ? `跟随窗口(${w}×${h})` : '跟随窗口', ''),
-			...list.map((s) => new Option(s.replace('x', '×'), s))
+			...list.map(sizeOption)
 		);
 		sizes.value = prefs.follow ? '' : now;
+	}
+
+	function setPhoneSize() {
+		sizes.replaceChildren(
+			group(
+				'跟随手机,转动时横竖自动换',
+				TIMES.map(
+					([v, text]) =>
+						new Option(`${text}(${resize.size(Number(v)).join('×')})`, v)
+				)
+			),
+			group('固定横屏', WIDE.map(sizeOption)),
+			group('固定竖屏', TALL.map(sizeOption))
+		);
+		sizes.value = prefs.phoneSize;
 	}
 
 	const speed = document.createElement('select');
@@ -264,6 +299,8 @@ export function setupSettings(
 	});
 
 	btn.addEventListener('click', () => {
+		// A phone may have been turned.
+		if (panel.hidden && resize.isPhone) setPhoneSize();
 		panel.hidden = !panel.hidden;
 	});
 	document.addEventListener(
