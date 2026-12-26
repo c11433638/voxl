@@ -14,21 +14,32 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use base64::prelude::{Engine, BASE64_STANDARD};
+use bytes::Bytes;
 use futures_util::{stream, StreamExt};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, OnceCell};
 
 const PATIENCE: Duration = Duration::from_secs(20);
+/// Parts of files take longer: those of a page may come one after another, over a slow
+/// connection.
+const READING: Duration = Duration::from_secs(45);
 /// How much of a file is taken from the browser at once, and how many times that together.
 const PART: u64 = 512 << 10;
+/// Files larger than that are read in blocks of twice the size: pages like Telegram's answer
+/// with whole blocks of their own, and those seem to be larger then.
+const LARGE: u64 = 75 << 20;
+/// So many parts come one by one at first, and then so many at once.
+const ALONE: u64 = 3;
 const TOGETHER: usize = 3;
-/// Parts that take longer than this are told of in the log.
+/// What is kept of the last file (bytes).
+const KEPT: u64 = 48 << 20;
+/// Blocks that take longer than this are told of in the log.
 const SLOW: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -45,11 +56,26 @@ pub struct Browser {
     /// Where the pieces of a video go, by the number of the question for them.
     pieces: Mutex<Option<(u64, [Option<mpsc::UnboundedSender<Vec<u8>>>; 2])>>,
     cut: Mutex<Option<f64>>,
+    /// Blocks of the last file read, by their numbers.
+    blocks: Mutex<VecDeque<(String, u64, Arc<OnceCell<Bytes>>)>>,
+}
+
+/// A file at an address that the browser can read.
+#[derive(Clone)]
+struct File {
+    url: String,
+    size: u64,
+}
+
+impl File {
+    /// How much of it is read at once.
+    fn block(&self) -> u64 {
+        PART << u32::from(self.size > LARGE)
+    }
 }
 
 enum Lent {
-    /// A file at an address that the browser can read.
-    File(String),
+    File(File),
     /// The pictures and the sound of a video as they come, each for one reader.
     Pieces([Option<mpsc::UnboundedReceiver<Vec<u8>>>; 2]),
 }
@@ -155,11 +181,15 @@ impl Browser {
         mut what: Value,
         id: u64,
     ) -> Result<(Value, Vec<u8>), String> {
+        let patience = match what["what"].as_str() {
+            Some("read") => READING,
+            _ => PATIENCE,
+        };
         what["id"] = id.into();
         let (tx, rx) = oneshot::channel();
         self.waiting.lock().insert(id, tx);
         let answer = match out.send(what.to_string()) {
-            Ok(()) => tokio::time::timeout(PATIENCE, rx).await,
+            Ok(()) => tokio::time::timeout(patience, rx).await,
             Err(_) => {
                 self.waiting.lock().remove(&id);
                 return Err("the browser went away".into());
@@ -283,8 +313,9 @@ impl Browser {
     }
 
     /// An address for ffmpeg to read a file at, instead of what was lent before.
-    pub fn lend_file(&self, url: &str) -> String {
-        self.lend(Lent::File(url.into())) + "/file"
+    pub fn lend_file(&self, url: &str, size: u64) -> String {
+        let url = url.into();
+        self.lend(Lent::File(File { url, size })) + "/file"
     }
 
     fn lend(&self, what: Lent) -> String {
@@ -312,47 +343,78 @@ impl Browser {
         Some((kind, Body::from_stream(body)).into_response())
     }
 
+    /// Block `n` of a file. It is kept, as ffmpeg reads a file's beginning and end several
+    /// times, and comes even if ffmpeg goes elsewhere meanwhile.
+    fn block(self: &Arc<Self>, file: &File, n: u64) -> Arc<OnceCell<Bytes>> {
+        let mut blocks = self.blocks.lock();
+        let of = |(url, m, _): &(String, u64, _)| *m == n && *url == file.url;
+        if let Some((_, _, cell)) = blocks.iter().find(|b| of(b)) {
+            return cell.clone();
+        }
+        let cell = Arc::new(OnceCell::new());
+        blocks.retain(|(url, ..)| *url == file.url);
+        blocks.push_back((file.url.clone(), n, cell.clone()));
+        while blocks.len() as u64 * file.block() > KEPT {
+            blocks.pop_front();
+        }
+        let (browser, file, mine) = (self.clone(), file.clone(), cell.clone());
+        tokio::spawn(async move { browser.fetch(&file, n, &mine).await.map(|_| ()) });
+        cell
+    }
+
+    async fn fetch(&self, file: &File, n: u64, cell: &OnceCell<Bytes>) -> Result<Bytes, String> {
+        let get = || async {
+            let since = Instant::now();
+            let from = n * file.block();
+            let part = self.part(&file.url, from, from + file.block() - 1).await;
+            let (mb, s) = (from as f64 / 1e6, since.elapsed().as_secs_f32());
+            match &part {
+                Err(e) => log::warn!("the page's file at {mb:.1} MB: {e}, after {s:.1} s"),
+                Ok(_) if since.elapsed() > SLOW => {
+                    log::info!("the page took {s:.1} s for its file at {mb:.1} MB");
+                }
+                Ok(_) => {}
+            }
+            part.map(|p| Bytes::from(p.data))
+        };
+        cell.get_or_try_init(get).await.cloned()
+    }
+
     /// A file, or what `headers` ask for of it, as it comes.
-    async fn file(self: Arc<Self>, url: String, headers: &HeaderMap) -> Result<Response, String> {
+    async fn file(self: Arc<Self>, file: File, headers: &HeaderMap) -> Result<Response, String> {
+        let (size, block) = (file.size, file.block());
         let (from, to) = asked(headers).unwrap_or((0, None));
-        let last = |to: Option<u64>| to.unwrap_or(u64::MAX).min(from + PART - 1);
-        let since = Instant::now();
-        let first = self.part(&url, from, last(to)).await?;
-        let size = first.size;
-        log::info!(
-            "ffmpeg reads the page's file from {:.1} of {:.1} MB on; the first part took {:.1} s",
-            from as f64 / 1e6,
-            size as f64 / 1e6,
-            since.elapsed().as_secs_f32()
-        );
         if from >= size {
             let all = [(header::CONTENT_RANGE, format!("bytes */{size}"))];
             return Ok((StatusCode::RANGE_NOT_SATISFIABLE, all).into_response());
         }
         let to = to.unwrap_or(size - 1).min(size - 1);
-        let kind = first.kind.unwrap_or("video/mp4".into());
-        let rest = (from + first.data.len() as u64..=to).step_by(PART as usize);
-        let rest = stream::iter(rest)
-            .map(move |at| {
-                let (browser, url) = (self.clone(), url.clone());
-                async move {
-                    let since = Instant::now();
-                    let part = browser.part(&url, at, to.min(at + PART - 1)).await;
-                    if since.elapsed() > SLOW {
-                        let (mb, s) = (at as f64 / 1e6, since.elapsed().as_secs_f32());
-                        log::info!("the page took {s:.1} s for its file's part at {mb:.1} MB");
-                    }
-                    part.map(|p| p.data).inspect_err(|e| {
-                        log::warn!("video from the browser, from {at} on: {e}");
-                    })
+        let (mb, all) = (from as f64 / 1e6, size as f64 / 1e6);
+        log::info!("ffmpeg reads the page's file from {mb:.1} of {all:.1} MB on");
+        let get = move |n: u64| {
+            let (browser, file) = (self.clone(), file.clone());
+            async move {
+                let cell = browser.block(&file, n);
+                let data = browser.fetch(&file, n, &cell).await?;
+                let begin = from.saturating_sub(n * block) as usize;
+                let end = ((to + 1 - n * block) as usize).min(data.len());
+                if begin >= end {
+                    return Err("nothing more".to_string());
                 }
-            })
-            .buffered(TOGETHER);
-        let body = stream::iter([Ok(first.data)]).chain(rest);
+                Ok(data.slice(begin..end))
+            }
+        };
+        let (first, last) = (from / block, to / block);
+        let data = get(first).await?;
+        // Several at once only when it reads on: often it wants the end next.
+        let alone = (first + 1 + ALONE).min(last + 1);
+        let body = stream::iter([Ok(data)])
+            .chain(stream::iter(first + 1..alone).then(get.clone()))
+            .chain(stream::iter(alone..=last).map(get).buffered(TOGETHER));
         Ok((
             StatusCode::PARTIAL_CONTENT,
             [
-                (header::CONTENT_TYPE, kind),
+                (header::CONTENT_TYPE, "video/mp4".into()),
                 (header::ACCEPT_RANGES, "bytes".into()),
                 (header::CONTENT_LENGTH, (to + 1 - from).to_string()),
                 (header::CONTENT_RANGE, format!("bytes {from}-{to}/{size}")),
@@ -380,11 +442,11 @@ async fn package(
 ) -> Response {
     let kind = match file.as_str() {
         "file" => {
-            let url = match b.lent.lock().as_ref() {
-                Some((name, Lent::File(url))) if crate::login::same(name, &key) => url.clone(),
+            let file = match b.lent.lock().as_ref() {
+                Some((name, Lent::File(f))) if crate::login::same(name, &key) => f.clone(),
                 _ => return StatusCode::NOT_FOUND.into_response(),
             };
-            return b.file(url, &headers).await.unwrap_or_else(|e| {
+            return b.file(file, &headers).await.unwrap_or_else(|e| {
                 log::warn!("video from the browser: {e}");
                 StatusCode::BAD_GATEWAY.into_response()
             });
