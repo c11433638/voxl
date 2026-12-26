@@ -74,7 +74,7 @@ impl Original {
     /// size.
     pub async fn file(&self) -> Result<(String, u64), String> {
         let first = self.browser.part(&self.url, 0, 1).await?;
-        Ok((self.browser.lend_file(&self.url), first.size))
+        Ok((self.browser.lend_file(&self.url, first.size), first.size))
     }
 
     async fn read(&self, url: &str, part: Option<(u64, u64)>) -> Result<Got, String> {

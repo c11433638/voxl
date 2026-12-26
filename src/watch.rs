@@ -73,6 +73,8 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const IDLE: Duration = Duration::from_secs(90);
 /// How long the page waits for the stream to begin. It asks before `start` may be there.
 const BEGIN: Duration = Duration::from_secs(20);
+/// The page may be slow to get the beginning and the end of a large file.
+const BEGIN_FILE: Duration = Duration::from_secs(45);
 const UNKNOWN: Duration = Duration::from_secs(5);
 /// Requests that may wait for a stream that doesn't exist (yet).
 const WAITING: u32 = 8;
@@ -619,7 +621,11 @@ impl Watch {
         let _one = Waits::new(&self.waiting);
         loop {
             let dir = self.dir(token);
-            let patience = if dir.is_some() { BEGIN } else { UNKNOWN };
+            let patience = match self.timeline(token) {
+                Some(t) if matches!(t.source, Source::File(_)) => BEGIN_FILE,
+                _ if dir.is_some() => BEGIN,
+                _ => UNKNOWN,
+            };
             if let Some(o) = self.original(token).filter(|o| o.is_list()) {
                 break o.list().await.ok();
             } else if let (Some(dir), Some(t)) = (&dir, self.timeline(token)) {

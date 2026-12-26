@@ -56,6 +56,12 @@ const ask = (what: 'start' | 'stay' | 'stop' | 'note', body: string) =>
 		keepalive: true,
 	});
 
+function player(): PhoneVideo {
+	const v = document.createElement('video');
+	v.controls = true;
+	return v;
+}
+
 function control(label: string, tapped: () => void) {
 	const b = document.createElement('button');
 	b.type = 'button';
@@ -70,9 +76,10 @@ export function createWatch(
 	changed: (pictures: boolean, sound: boolean) => void
 ) {
 	const button = el<HTMLButtonElement>('watch-btn');
-	/** One for all streams: a video keeps what a tap has allowed it. */
-	const video: PhoneVideo = document.createElement('video');
-	video.controls = true;
+	/** The same for all streams from one tap on, for it keeps what that has allowed it. */
+	let video = player();
+	/** It has been the player already. */
+	let used = false;
 	let end: (() => void) | null = null;
 
 	const over = document.createElement('div');
@@ -123,6 +130,14 @@ export function createWatch(
 	/** Has the clip ready, for `begin` to open the player with. */
 	function prepare() {
 		if (end || video.src === WAITING) return;
+		if (used) {
+			// One that was put away while it opened never gets to the whole screen again, and
+			// plays without a picture.
+			const next = player();
+			video.replaceWith(next);
+			video = next;
+			used = false;
+		}
 		video.preload = 'auto';
 		video.src = WAITING;
 		video.load();
@@ -132,6 +147,7 @@ export function createWatch(
 	function begin() {
 		end?.();
 		prepare();
+		used = true;
 		const events = new AbortController();
 		const { signal } = events;
 		const tapped = performance.now();
@@ -160,7 +176,8 @@ export function createWatch(
 		const failed = (why: unknown) => {
 			if (signal.aborted) return;
 			note(`failed: ${String(why)}, ${state()}`);
-			end?.();
+			// Not while it opens.
+			void opened.then(() => signal.aborted || end?.());
 			notice('没能用手机播放器打开。请先让视频在桌面上播放,再试一次。', 8000);
 		};
 		const on = (name: string, heard: () => void) =>
