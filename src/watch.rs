@@ -132,6 +132,23 @@ struct Timeline {
     run: Mutex<Run>,
 }
 
+/// One request that waits, for as long as this lives: when a player goes away, what answers it
+/// is dropped halfway.
+struct Waits<'a>(&'a AtomicU32);
+
+impl<'a> Waits<'a> {
+    fn new(all: &'a AtomicU32) -> Self {
+        all.fetch_add(1, Ordering::Relaxed);
+        Self(all)
+    }
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Where a timeline's pieces come from.
 enum Source {
     /// This part of the screen, while the desktop's player plays there.
@@ -443,6 +460,14 @@ async fn stop(State(w): State<Arc<Watch>>, body: String) -> StatusCode {
     if let Some(s) = w.now.lock().as_ref().filter(|s| s.token == token) {
         let (mb, first) = (s.sent as f64 / 1e6, s.first.join(", "));
         log::info!("the phone's player got {mb:.1} MB: {first}");
+        if s.sent == 0 {
+            // It was put away before anything came: how far that was.
+            let said = std::fs::read_to_string(s.dir.join(SAID)).unwrap_or_default();
+            let said: String = said.trim().chars().take(400).collect();
+            let made = timeline.as_ref().map_or(0, |t| t.run.lock().next);
+            let after = s.since.elapsed().as_secs_f32();
+            log::info!("nothing had come after {after:.1} s; {made} pieces made; ffmpeg: {said:?}");
+        }
     }
     w.end(token);
     let at = at.parse().ok().filter(|t: &f64| t.is_finite() && *t >= 0.0);
@@ -591,8 +616,8 @@ impl Watch {
         if self.dir(token).is_none() && self.waiting.load(Ordering::Relaxed) >= WAITING {
             return None;
         }
-        self.waiting.fetch_add(1, Ordering::Relaxed);
-        let list = loop {
+        let _one = Waits::new(&self.waiting);
+        loop {
             let dir = self.dir(token);
             let patience = if dir.is_some() { BEGIN } else { UNKNOWN };
             if let Some(o) = self.original(token).filter(|o| o.is_list()) {
@@ -617,9 +642,7 @@ impl Watch {
                 break None;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
-        };
-        self.waiting.fetch_sub(1, Ordering::Relaxed);
-        list
+        }
     }
 
     fn size(&self) -> (u32, u32) {

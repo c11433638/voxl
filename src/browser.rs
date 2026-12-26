@@ -21,13 +21,15 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How much of a file is taken from the browser at once, and how many times that together.
 const PART: u64 = 512 << 10;
 const TOGETHER: usize = 3;
+/// Parts that take longer than this are told of in the log.
+const SLOW: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct Browser {
@@ -314,8 +316,15 @@ impl Browser {
     async fn file(self: Arc<Self>, url: String, headers: &HeaderMap) -> Result<Response, String> {
         let (from, to) = asked(headers).unwrap_or((0, None));
         let last = |to: Option<u64>| to.unwrap_or(u64::MAX).min(from + PART - 1);
+        let since = Instant::now();
         let first = self.part(&url, from, last(to)).await?;
         let size = first.size;
+        log::info!(
+            "ffmpeg reads the page's file from {:.1} of {:.1} MB on; the first part took {:.1} s",
+            from as f64 / 1e6,
+            size as f64 / 1e6,
+            since.elapsed().as_secs_f32()
+        );
         if from >= size {
             let all = [(header::CONTENT_RANGE, format!("bytes */{size}"))];
             return Ok((StatusCode::RANGE_NOT_SATISFIABLE, all).into_response());
@@ -327,7 +336,12 @@ impl Browser {
             .map(move |at| {
                 let (browser, url) = (self.clone(), url.clone());
                 async move {
+                    let since = Instant::now();
                     let part = browser.part(&url, at, to.min(at + PART - 1)).await;
+                    if since.elapsed() > SLOW {
+                        let (mb, s) = (at as f64 / 1e6, since.elapsed().as_secs_f32());
+                        log::info!("the page took {s:.1} s for its file's part at {mb:.1} MB");
+                    }
                     part.map(|p| p.data).inspect_err(|e| {
                         log::warn!("video from the browser, from {at} on: {e}");
                     })
