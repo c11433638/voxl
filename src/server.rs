@@ -623,6 +623,11 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 log::info!("client {}: {gaps} gaps in the sound, buffer {ms} ms", c.id);
             }
         }
+        // of,…: a phone's page was scrolled away, which puts touches off, and is put back.
+        "of" => {
+            let by: Vec<i32> = it.take(5).filter_map(|v| v.parse().ok()).collect();
+            log::info!("client {}: its page was off by {by:?}, put back", c.id);
+        }
         "mi" => {
             if let Some(tx) = &s.mic {
                 let _ = tx.send(if rest == "1" {

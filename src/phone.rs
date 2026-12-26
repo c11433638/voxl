@@ -36,6 +36,8 @@ pub struct Phone {
     moving: Mutex<()>,
     /// Counts requests, so work for one that was overtaken is dropped.
     turn: AtomicU64,
+    /// The desktop's size changed, and the windows have not been drawn afresh since.
+    stale: AtomicBool,
     /// Someone looks after windows opened meanwhile.
     watching: AtomicBool,
 }
@@ -56,6 +58,7 @@ impl Phone {
             state: Mutex::new(state),
             moving: Mutex::new(()),
             turn: AtomicU64::new(0),
+            stale: AtomicBool::new(false),
             watching: AtomicBool::new(false),
         })
     }
@@ -107,8 +110,10 @@ impl Phone {
     fn apply(self: &Arc<Self>, hub: &Arc<Hub>, want: (u32, u32), phone: bool) {
         let turn = self.turn.fetch_add(1, Ordering::SeqCst) + 1;
         // Windows only need drawing afresh when the desktop's size changes, not each time
-        // someone comes back to the page.
-        let resized = want != size(hub);
+        // someone comes back to the page. A request may overtake the one that changed it.
+        if want != size(hub) {
+            self.stale.store(true, Ordering::SeqCst);
+        }
         *hub.resize_req.lock() = (want != size(hub)).then_some(want);
         hub.wake();
         let (me, hub) = (self.clone(), hub.clone());
@@ -132,7 +137,7 @@ impl Phone {
                 windows.show(&panels, false);
                 let changed = windows.fit();
                 me.remember(changed, panels);
-                if resized {
+                if me.stale.swap(false, Ordering::SeqCst) {
                     windows.refresh(&[]);
                 }
                 me.watch(&hub);
@@ -145,7 +150,7 @@ impl Phone {
                 me.save(&State::default());
                 windows.show(&hidden, true);
                 windows.restore(&fitted);
-                if resized {
+                if me.stale.swap(false, Ordering::SeqCst) {
                     windows.refresh(&fitted);
                 }
             }
