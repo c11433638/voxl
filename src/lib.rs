@@ -18,7 +18,6 @@ mod convert;
 mod corners;
 #[cfg(target_os = "linux")]
 mod desktop;
-mod echo;
 mod encoder;
 #[cfg(target_os = "linux")]
 mod field;
@@ -54,6 +53,7 @@ mod raise;
 mod record;
 #[cfg(target_os = "linux")]
 mod screen;
+mod scroll;
 mod server;
 #[cfg(target_os = "linux")]
 mod shortcuts;
@@ -297,6 +297,11 @@ async fn serve(a: HashMap<String, String>) {
         }
     };
     let px_per_notch = range_max(a.get("scroll-px-per-notch"), 180.0);
+    #[cfg(target_os = "linux")]
+    hub.notches.store(
+        !input::scrolls_smoothly(display.as_deref()),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     match input::spawn(display.clone(), clipboard, px_per_notch) {
         Ok(tx) => *hub.input.lock() = Some(tx),
         Err(e) => log::error!("input init failed: {e}"),

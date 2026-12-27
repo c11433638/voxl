@@ -5,8 +5,8 @@ export interface Prefs {
 	reverse: boolean;
 	/** Send input method text through the desktop's clipboard instead of typing it. */
 	pasteIme: boolean;
-	/** Computers: show what is typed before the desktop's picture of it comes. */
-	echo: boolean;
+	/** Computers: scroll the picture before the desktop's next one comes. */
+	ahead: boolean;
 	/** The low-data picture: gray and coarser. */
 	eco: boolean;
 	/** Phones: bring up the keyboard when a tap goes into a text field. */
@@ -31,7 +31,7 @@ function load(): Prefs {
 		speed: SPEEDS.find((s) => s === saved?.speed) ?? 1,
 		reverse: !!saved?.reverse,
 		pasteIme: !!saved?.pasteIme,
-		echo: !!saved?.echo,
+		ahead: saved?.ahead !== false,
 		eco: !!saved?.eco,
 		autoKeyboard: saved?.autoKeyboard !== false,
 		follow: !!saved?.follow,

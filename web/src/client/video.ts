@@ -111,6 +111,15 @@ export function createVideo(
 		}
 	}
 
+	/** Draws a stripe as it is on show. */
+	function paint(to: CanvasRenderingContext2D, i: number) {
+		const [y, h] = stripes[i];
+		const w = app.desk.w;
+		const video = outs[i]?.video;
+		if (!useVideo) to.drawImage(canvas, 0, y, w, h, 0, y, w, h);
+		else if (video?.videoWidth) to.drawImage(video, 0, y, w, h);
+	}
+
 	function layout() {
 		const { w: dw, h: dh } = app.desk;
 		if (!dw) return;
@@ -130,5 +139,5 @@ export function createVideo(
 		onLayout();
 	}
 
-	return { build, present, layout, resume };
+	return { build, present, paint, layout, resume };
 }

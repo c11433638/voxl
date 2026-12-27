@@ -348,8 +348,10 @@ pub struct Hub {
     pub waker: Wake,
     /// Someone pressed a key or a button since the capture thread last looked.
     pub touched: AtomicBool,
-    /// What a viewer that shows its typing itself typed last.
-    pub typed: Mutex<Option<crate::echo::Typed>>,
+    /// The wheel, for viewers that scroll their picture themselves.
+    pub turned: Mutex<Option<crate::scroll::Turned>>,
+    /// The desktop can only be scrolled by whole notches.
+    pub notches: AtomicBool,
     pub input: Mutex<Option<std::sync::mpsc::Sender<crate::input::InputEvent>>>,
     pub last_clipboard: Mutex<Option<String>>,
     /// Files and folders on the desktop's clipboard: what /files/clip-download may send.
@@ -390,7 +392,8 @@ impl Hub {
             cursor: Mutex::new(None),
             waker: Wake::new().expect("wake"),
             touched: AtomicBool::new(false),
-            typed: Default::default(),
+            turned: Default::default(),
+            notches: AtomicBool::new(false),
             input: Mutex::new(None),
             last_clipboard: Mutex::new(None),
             clip_files: Mutex::new(Vec::new()),
@@ -512,6 +515,10 @@ impl Hub {
         m.insert("t".into(), "hello".into());
         m.insert("w".into(), self.width.load(Ordering::Relaxed).into());
         m.insert("h".into(), self.height.load(Ordering::Relaxed).into());
+        m.insert(
+            "notches".into(),
+            self.notches.load(Ordering::Relaxed).into(),
+        );
         if let Some(t) = self.tuning.get() {
             m.insert("tuning".into(), t.describe());
         }

@@ -130,11 +130,6 @@
 				background: 0 0 / 100% 100% no-repeat;
 				transform: scale(calc(1 / var(--zoom, 1)));
 			}
-			#echo {
-				position: absolute;
-				z-index: 1;
-				pointer-events: none;
-			}
 			#surface.trackpad #pointer {
 				display: block;
 			}
@@ -148,6 +143,12 @@
 				display: block;
 				pointer-events: none;
 				object-fit: fill;
+			}
+			/* What the wheel scrolls, until the next picture comes (scroll.ts). */
+			#scroll {
+				position: absolute;
+				z-index: 1;
+				pointer-events: none;
 			}
 			/* On-screen so mobile browsers will open the soft keyboard for it. */
 			#kbd {
@@ -1563,6 +1564,7 @@
 		<div id="pad" hidden></div>
 		<div id="surface" tabindex="0">
 			<canvas id="screen"></canvas>
+			<canvas id="scroll" hidden></canvas>
 			<div id="pointer" class="none"></div>
 		</div>
 		<textarea
