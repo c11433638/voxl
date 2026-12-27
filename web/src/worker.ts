@@ -3,6 +3,7 @@
 // frames to the page when it presents them through <video>.
 import { Bin, cmd, parseVideoHeader, VIDEO_HEADER_BYTES } from './protocol';
 import type {
+	Echo,
 	FromWorker,
 	PcmChunk,
 	SoundReport,
@@ -235,6 +236,10 @@ function onText(s: string) {
 		} catch {}
 		return;
 	}
+	if (m.t === 'echo') {
+		echoes.push(m);
+		return;
+	}
 	if (m.t === 'hello' && canvas) {
 		if (canvas.width !== m.w || canvas.height !== m.h) {
 			canvas.width = m.w;
@@ -258,6 +263,7 @@ function resetDecoder() {
 	for (const f of frames.values()) for (const g of f.got) g.frame.close();
 	frames.clear();
 	order.length = 0;
+	echoes = [];
 }
 
 let kfTimer: ReturnType<typeof setTimeout> | undefined;
@@ -359,6 +365,9 @@ function makeDecoder(i: number, codec: string): VideoDecoder {
 	return dec;
 }
 
+/** Where typing went, for pictures that are yet to come. */
+let echoes: Echo[] = [];
+
 /** Present every complete frame at the head of the queue. */
 function flush() {
 	while (order.length) {
@@ -381,6 +390,8 @@ function flush() {
 				}
 		}
 		send(cmd.ack(id));
+		for (const e of echoes) if (e.frame <= id) post(e);
+		echoes = echoes.filter((e) => e.frame > id);
 		st.frames++;
 		st.decodeMs += performance.now() - f.t0;
 	}

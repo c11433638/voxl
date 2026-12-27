@@ -589,6 +589,14 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 });
             }
         },
+        // ec,n: the key or text that follows is the viewer's nth, which it shows itself until
+        // the picture of it comes; ec,0: it starts over.
+        "ec" => {
+            if let Some(n) = num(&mut it) {
+                let mut typed = s.hub.typed.lock();
+                *typed = Some(crate::echo::Typed::next(*typed, c.id, n));
+            }
+        }
         "s" => {
             if let (Some(dx), Some(dy)) = (num(&mut it), num(&mut it)) {
                 input(InputEvent::Scroll { dx, dy });

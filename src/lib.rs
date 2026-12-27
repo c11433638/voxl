@@ -18,6 +18,7 @@ mod convert;
 mod corners;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod echo;
 mod encoder;
 #[cfg(target_os = "linux")]
 mod field;
