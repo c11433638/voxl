@@ -44,8 +44,6 @@ export interface Hello {
 	files?: FilesConfig;
 	/** The server only shows the desktop: the viewer cannot send input. */
 	readOnly?: boolean;
-	/** It can only be scrolled by whole notches. */
-	notches?: boolean;
 	/** Dynamic resolution: desktop pixels per CSS pixel of the viewer's window; `phone`:
 	 * only phones resize the desktop. */
 	resize?: { scale: number; phone?: boolean };
@@ -96,30 +94,6 @@ export interface Selected {
 	ends: [End, End] | null;
 }
 
-/** What the wheel did (scroll.ts), as `frame` shows it, in desktop pixels. */
-export interface Moved {
-	t: 'moved';
-	frame: number;
-	/** Left, top, right, bottom. */
-	area: [number, number, number, number];
-	/** From where to where the pointer may be for that. */
-	under: [number, number];
-	/** Rows up, or down if negative. */
-	by: number;
-	/** How many rows a notch is there, if that is known. */
-	step: number | null;
-	background: string;
-}
-/** Nothing moves any more. */
-export interface Rest {
-	t: 'rest';
-	/** The last turn that the desktop had seen by then. */
-	n: number;
-	/** How many rows a notch turned out to be there, if that is new. */
-	area: Moved['area'] | null;
-	step: number | null;
-}
-
 /** JSON text messages from the server. */
 export type ServerMessage =
 	| Hello
@@ -136,8 +110,6 @@ export type ServerMessage =
 	| { t: 'pressed'; n: number; on: boolean }
 	/** Whether the page being pulled down is at its top. */
 	| { t: 'pull'; on: boolean }
-	| Moved
-	| Rest
 	| { t: 'close' };
 
 /** Text commands to the server. */
@@ -145,11 +117,6 @@ export const cmd = {
 	ack: (frame: number) => `a,${frame}`,
 	move: (x: number, y: number) => `m,${x},${y}`,
 	button: (button: number, down: boolean) => `b,${button},${down ? 1 : 0}`,
-	/** Turn the wheel by whole notches; with the pointer's place and a
-	 * number, the server says what moved. */
-	notches: (dx: number, dy: number) => `s,${dx},${dy}`,
-	notchesAt: (dx: number, dy: number, x: number, y: number, n: number) =>
-		`s,${dx},${dy},${Math.round(x)},${Math.round(y)},${n}`,
 	/** Scroll in desktop pixels; the server turns it into smooth scrolling or wheel clicks. */
 	scroll: (dx: number, dy: number) => `sp,${dx.toFixed(1)},${dy.toFixed(1)}`,
 	key: (keysym: number, down: boolean) => `k,${keysym},${down ? 1 : 0}`,
@@ -246,16 +213,13 @@ export interface Stats {
 
 /** Worker -> page. Server messages other than ping and close are forwarded as is. */
 export type FromWorker =
-	/** A picture, and what scrolled in it. */
-	| { t: 'frames'; parts: StripeFrame[]; moves: (Moved | Rest)[] }
-	/** The same, of what the worker presents itself. */
-	| { t: 'copies'; parts: StripeFrame[]; moves: (Moved | Rest)[] }
+	| { t: 'frames'; parts: StripeFrame[] }
 	| { t: 'status'; s: 'open' | 'closed' }
 	| { t: 'cursor'; buf: ArrayBuffer }
 	| { t: 'clipImage'; buf: ArrayBuffer }
 	| { t: 'log'; s: string }
 	| Stats
-	| Exclude<ServerMessage, { t: 'ping' } | { t: 'close' } | Moved>;
+	| Exclude<ServerMessage, { t: 'ping' } | { t: 'close' }>;
 
 /** Page -> worker. */
 export type ToWorker =
@@ -263,8 +227,6 @@ export type ToWorker =
 	| { t: 'send'; d: string }
 	| { t: 'sendBin'; d: ArrayBuffer }
 	| { t: 'video'; on: boolean }
-	/** Send copies of the pictures, too. */
-	| { t: 'copies'; on: boolean }
 	/** Take the desktop's sound, once there is something to play it with. */
 	| { t: 'audio'; on: boolean }
 	/** Connect, or close the socket and stay disconnected. */

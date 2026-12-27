@@ -144,12 +144,6 @@
 				pointer-events: none;
 				object-fit: fill;
 			}
-			/* What the wheel scrolls, until the next picture comes (scroll.ts). */
-			#scroll {
-				position: absolute;
-				z-index: 1;
-				pointer-events: none;
-			}
 			/* On-screen so mobile browsers will open the soft keyboard for it. */
 			#kbd {
 				position: fixed;
@@ -1564,7 +1558,6 @@
 		<div id="pad" hidden></div>
 		<div id="surface" tabindex="0">
 			<canvas id="screen"></canvas>
-			<canvas id="scroll" hidden></canvas>
 			<div id="pointer" class="none"></div>
 		</div>
 		<textarea

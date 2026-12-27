@@ -407,14 +407,6 @@ on-screen keyboard. On an iPhone's home screen, a swipe from the left edge goes 
 on the desktop.
 A tap in a text field brings the keyboard up (on Linux desktops), and holding its space bar
 moves the desktop's text cursor on iPhones.
-
-On computers, what the wheel or a trackpad scrolls moves at once (Linux desktops): until the
-next picture has come all the way, the page moves the last one along itself, with rows that
-scrolled out of view kept for scrolling back; ones that were never on show stay empty for that
-long. The server sees in the pictures what scrolls and how far, so the first turn in a new
-place still takes its time, and so does the first after a click. "滚动时先移动画面" in the
-settings turns this off.
-
 The toolbar's buttons are in the sheet of the round button that floats at the side.
 On computers the toolbar shows up under the mouse near the top right; drag it anywhere else if
 it covers something, and double-click its handle to put it back.

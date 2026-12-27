@@ -1,7 +1,7 @@
 // Main thread: layout, input capture, cursor, clipboard, files, microphone and audio.
 // Video decode/paint and the socket live in the worker (worker.ts).
 import { cmd } from '../protocol';
-import type { FromWorker, Stripe, ToWorker } from '../protocol';
+import type { FromWorker, ToWorker } from '../protocol';
 import type { App } from './app';
 import { el, withVersion } from './app';
 import { setupAutoKeyboard } from './autokeyboard';
@@ -22,7 +22,6 @@ import { offerFiles } from './notice';
 import { setPasteDir } from './paste';
 import { prefs } from './prefs';
 import { createResize } from './resize';
-import { createScroll } from './scroll';
 import { setupSelection } from './selection';
 import { createSession } from './session';
 import { setupSettings } from './settings';
@@ -98,7 +97,6 @@ function main() {
 		isMac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
 		remoteMac: false,
 		readOnly: false,
-		notches: false,
 		inIframe: window !== window.top,
 		desk: { w: 0, h: 0 },
 		view: { scale: 1 },
@@ -121,10 +119,7 @@ function main() {
 		clipboard.flush();
 	};
 	const pull = setupPull(app);
-	const scroll = createScroll(app, video.paint, (on) => {
-		if (!useVideo) post({ t: 'copies', on });
-	});
-	const pointer = setupPointer(app, zoom, scroll, onInteract, {
+	const pointer = setupPointer(app, zoom, onInteract, {
 		back: () => swipes.back(),
 		forward: () => swipes.forward(),
 		tapped: (x, y) => autoKeyboard.tapped(x, y),
@@ -195,19 +190,7 @@ function main() {
 		const m = e.data;
 		switch (m.t) {
 			case 'frames':
-				for (const s of m.moves) scroll.heard(s);
-				for (const p of m.parts) scroll.part(p.i, p.y, p.frame);
 				video.present(m.parts);
-				break;
-			case 'copies':
-				for (const s of m.moves) scroll.heard(s);
-				for (const p of m.parts) {
-					scroll.part(p.i, p.y, p.frame);
-					p.frame.close();
-				}
-				break;
-			case 'rest':
-				scroll.heard(m);
 				break;
 			case 'hello':
 				app.desk.w = m.w;
@@ -215,12 +198,7 @@ function main() {
 				app.remoteMac = m.os === 'macos';
 				app.readOnly = !!m.readOnly;
 				app.tools.classList.toggle('read-only', app.readOnly);
-				app.notches = !!m.notches;
-				{
-					const stripes: Stripe[] = m.stripes?.length ? m.stripes : [[0, m.h]];
-					video.build(stripes);
-					scroll.reset(stripes);
-				}
+				video.build(m.stripes && m.stripes.length ? m.stripes : [[0, m.h]]);
 				video.layout();
 				files.setup(m.files);
 				setPasteDir(m.files?.upload ? m.files.dir : null);
@@ -285,7 +263,6 @@ function main() {
 				window.voxlStats = m;
 				awake.seen(m.fps, m.sound);
 				settings.setDelay(m);
-				scroll.setDelay(m.rttMs);
 				// Also while the phone plays it instead, whose player would be silenced too.
 				audio.heard(m.sound > 0 || watch.active());
 				if (params.has('stats')) {

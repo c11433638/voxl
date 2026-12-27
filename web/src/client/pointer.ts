@@ -4,7 +4,6 @@ import type { App } from './app';
 import { el } from './app';
 import { prefs } from './prefs';
 import { createTouch, type Hooks } from './touch';
-import { createNotches, type Scroll } from './scroll';
 import type { Zoom } from './zoom';
 
 /** DOM button -> X button (left, middle, right, back, forward). */
@@ -25,7 +24,6 @@ const percent = (v: number | undefined, size: number) =>
 export function setupPointer(
 	app: App,
 	zoom: Zoom,
-	scroll: Scroll,
 	onInteract: () => void,
 	done: Pick<
 		Hooks,
@@ -191,18 +189,11 @@ export function setupPointer(
 	});
 	pad.addEventListener('contextmenu', (e) => e.preventDefault());
 	surface.addEventListener('contextmenu', (e) => e.preventDefault());
-	const notches = createNotches(app.isMac);
 	surface.addEventListener(
 		'wheel',
 		(e) => {
 			e.preventDefault();
 			move(e);
-			if (app.notches) {
-				const other = e.ctrlKey || e.shiftKey || e.altKey || e.metaKey;
-				const by = notches(e, deskPerPx());
-				if (pos) scroll.turned(by, pos, !other && !held.size);
-				return;
-			}
 			const k =
 				(e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1) * deskPerPx();
 			const f = prefs.speed * (prefs.reverse ? -1 : 1);
@@ -210,9 +201,6 @@ export function setupPointer(
 		},
 		{ passive: false }
 	);
-
-	surface.addEventListener('pointerdown', scroll.stop, { capture: true });
-	app.kbd.addEventListener('keydown', scroll.stop, { capture: true });
 
 	return {
 		/** How far down the desktop (0 to 1) the last click was; null before one. */

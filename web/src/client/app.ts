@@ -17,8 +17,6 @@ export interface App {
 	remoteMac: boolean;
 	/** The server only shows the desktop (--read-only), from the server's hello. */
 	readOnly: boolean;
-	/** The desktop can only be scrolled by a wheel's whole notches (the server's hello). */
-	notches: boolean;
 	inIframe: boolean;
 	/** Desktop size in pixels; 0 until the server says hello. */
 	desk: { w: number; h: number };
