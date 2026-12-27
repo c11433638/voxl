@@ -3,7 +3,8 @@
 // frames to the page when it presents them through <video>.
 import { Bin, cmd, parseVideoHeader, VIDEO_HEADER_BYTES } from './protocol';
 import type {
-	Echo,
+	Moved,
+	Rest,
 	FromWorker,
 	PcmChunk,
 	SoundReport,
@@ -18,6 +19,7 @@ declare const self: DedicatedWorkerGlobalScope;
 
 const noDraw = /nodraw/.test(self.location.search);
 let presentToMain = false;
+let copies = false;
 let ws: WebSocket | null = null;
 let url = '';
 let canvas: OffscreenCanvas | null = null;
@@ -236,8 +238,13 @@ function onText(s: string) {
 		} catch {}
 		return;
 	}
-	if (m.t === 'echo') {
-		echoes.push(m);
+	if (m.t === 'moved') {
+		moves.push(m);
+		return;
+	}
+	if (m.t === 'rest' && order.length) {
+		// After the pictures before it.
+		moves.push({ ...m, frame: order[order.length - 1] });
 		return;
 	}
 	if (m.t === 'hello' && canvas) {
@@ -263,7 +270,7 @@ function resetDecoder() {
 	for (const f of frames.values()) for (const g of f.got) g.frame.close();
 	frames.clear();
 	order.length = 0;
-	echoes = [];
+	moves = [];
 }
 
 let kfTimer: ReturnType<typeof setTimeout> | undefined;
@@ -365,8 +372,8 @@ function makeDecoder(i: number, codec: string): VideoDecoder {
 	return dec;
 }
 
-/** Where typing went, for pictures that are yet to come. */
-let echoes: Echo[] = [];
+/** What scrolled in pictures that are yet to come. */
+let moves: (Moved | (Rest & { frame: number }))[] = [];
 
 /** Present every complete frame at the head of the queue. */
 function flush() {
@@ -377,21 +384,28 @@ function flush() {
 		order.shift();
 		frames.delete(id);
 		if (!f) continue;
-		if (f.got.length) {
-			if (presentToMain)
-				post(
-					{ t: 'frames', parts: f.got },
-					f.got.map((g) => g.frame)
-				);
-			else
-				for (const g of f.got) {
-					if (ctx && !noDraw) ctx.drawImage(g.frame, 0, g.y);
-					g.frame.close();
-				}
+		const now = moves.filter((m) => m.frame <= id);
+		moves = moves.filter((m) => m.frame > id);
+		if (copies || (now.length && !presentToMain)) {
+			const parts = copies
+				? f.got.map((g) => ({ ...g, frame: g.frame.clone() }))
+				: [];
+			post(
+				{ t: 'copies', parts, moves: now },
+				parts.map((p) => p.frame)
+			);
 		}
+		if (presentToMain)
+			post(
+				{ t: 'frames', parts: f.got, moves: now },
+				f.got.map((g) => g.frame)
+			);
+		else
+			for (const g of f.got) {
+				if (ctx && !noDraw) ctx.drawImage(g.frame, 0, g.y);
+				g.frame.close();
+			}
 		send(cmd.ack(id));
-		for (const e of echoes) if (e.frame <= id) post(e);
-		echoes = echoes.filter((e) => e.frame > id);
 		st.frames++;
 		st.decodeMs += performance.now() - f.t0;
 	}
@@ -572,6 +586,9 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 				spare?.close();
 				ws?.close();
 			}
+			break;
+		case 'copies':
+			copies = m.on;
 			break;
 		case 'audioPort':
 			audioPort = m.port;

@@ -446,7 +446,7 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
     if matches!(cmd, "b" | "k" | "t" | "s" | "sp") || t == "v,1" {
         *c.used.lock() = Instant::now();
     }
-    if matches!(cmd, "b" | "k" | "t") {
+    if matches!(cmd, "b" | "k" | "t" | "s" | "sp") {
         s.hub.touched.store(true, Ordering::Relaxed);
         s.hub.wake();
     }
@@ -589,16 +589,13 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 });
             }
         },
-        // ec,n: the key or text that follows is the viewer's nth, which it shows itself until
-        // the picture of it comes; ec,0: it starts over.
-        "ec" => {
-            if let Some(n) = num(&mut it) {
-                let mut typed = s.hub.typed.lock();
-                *typed = Some(crate::echo::Typed::next(*typed, c.id, n));
-            }
-        }
         "s" => {
             if let (Some(dx), Some(dy)) = (num(&mut it), num(&mut it)) {
+                // Where the pointer is, from a viewer that scrolls its picture itself.
+                if let (Some(x), Some(y), Some(n)) = (num(&mut it), num(&mut it), num(&mut it)) {
+                    let mut turned = s.hub.turned.lock();
+                    *turned = Some(crate::scroll::Turned::next(*turned, c.id, n, (x, y), dy));
+                }
                 input(InputEvent::Scroll { dx, dy });
             }
         }

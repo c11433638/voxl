@@ -407,16 +407,19 @@ on-screen keyboard. On an iPhone's home screen, a swipe from the left edge goes 
 on the desktop.
 A tap in a text field brings the keyboard up (on Linux desktops), and holding its space bar
 moves the desktop's text cursor on iPhones.
+
+On computers, what the wheel or a trackpad scrolls moves at once (Linux desktops): until the
+next picture has come all the way, the page moves the last one along itself, with rows that
+scrolled out of view kept for scrolling back; ones that were never on show stay empty for that
+long. The server sees in the pictures what scrolls and how far, so the first turn in a new
+place still takes its time, and so does the first after a click. "滚动时先移动画面" in the
+settings turns this off.
+
 The toolbar's buttons are in the sheet of the round button that floats at the side.
 On computers the toolbar shows up under the mouse near the top right; drag it anywhere else if
 it covers something, and double-click its handle to put it back.
 The settings begin with where the delay comes from, in milliseconds: the network's round trip,
 the server and the decoding.
-On a long way, "打字先显示" in the settings shows typed text on computers right away, where the
-desktop will draw it, until the picture of it comes (Linux desktops; an experiment, off at
-first). It learns from the first letters after each click or Enter where they go and what they
-look like, so those still take their time, and it shows nothing where the desktop draws dots
-or nothing for them, as for passwords.
 One of them, on Linux desktops with `ffmpeg`, opens the video that is playing on the desktop
 in the iPhone's own player, a few seconds behind: it holds out on uneven networks, can be
 paused, and goes on in a small window. Any website or program will do. A video in full screen

@@ -2,10 +2,10 @@
 
 use crate::capture::{Band, Capturer};
 use crate::convert::I420;
-use crate::echo::{Caret, Finder, Typed};
 use crate::encoder::{Encoded, Encoder, EncoderConfig, Planes};
 use crate::hub::wait_any;
 use crate::hub::{Hub, Inflight, Out};
+use crate::scroll::{Follower, Moved, Turned};
 use bytes::Bytes;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -46,8 +46,8 @@ struct Job {
     mb_dirty: Option<Arc<Vec<u8>>>,
     captured_at: Instant,
     marker_ms: i64,
-    /// Where typing went, for the viewer who typed.
-    echo: Option<(Typed, Caret)>,
+    /// What the wheel moved, for the viewer who turned it, and how many rows a notch is.
+    moved: Option<(Turned, Moved, Option<u32>)>,
 }
 
 fn union(a: Option<Band>, b: Band) -> Band {
@@ -641,7 +641,7 @@ fn capture_loop(
     let mut next_idx = 0usize;
     let interval = Duration::from_secs_f64(1.0 / cfg.fps as f64);
     let interval_ms = interval.as_secs_f64() * 1000.0;
-    let mut finder = Finder::default();
+    let mut follower = Follower::new(*hub.turned.lock());
     let mut pace = Pace::new(cfg.fps, Instant::now());
     let mut last_motion = Instant::now();
     let mut paintover_left = 0u32;
@@ -722,6 +722,12 @@ fn capture_loop(
         for c in &clients {
             c.try_stuck();
         }
+        if let Some(rest) = follower.rest(*hub.turned.lock()) {
+            log::debug!("scroll: {rest:?}");
+            for c in clients.iter().filter(|c| c.id == rest.client) {
+                c.send(Out::Text(rest.message()));
+            }
+        }
         let want_key = clients
             .iter()
             .any(|c| c.needs_keyframe.load(Ordering::Relaxed));
@@ -738,7 +744,9 @@ fn capture_loop(
         let paintover_due = paintover_left > 0
             && last_motion.elapsed() >= Duration::from_millis(cfg.paintover_delay_ms);
         if !cap.damaged && !want_key && !paintover_due {
-            let timeout = if paintover_left == 0 {
+            let timeout = if follower.is_busy() {
+                20
+            } else if paintover_left == 0 {
                 100
             } else {
                 cfg.paintover_delay_ms
@@ -801,7 +809,7 @@ fn capture_loop(
             Some(m) => refiner.mark(m),
             None => refiner.mark_all(),
         }
-        let mut echo = None;
+        let mut scrolled = None;
         if cap.damaged {
             band = cap.take_damage()?;
             if let Some(b) = band {
@@ -810,17 +818,11 @@ fn capture_loop(
                 let kept = !cap.direct;
                 #[cfg(not(target_os = "linux"))]
                 let kept = false;
-                let typed = (*hub.typed.lock()).filter(|t| kept && t.is_recent());
-                let before = typed
+                let turned = follower.look(*hub.turned.lock()).filter(|_| kept);
+                scrolled = turned
                     .zip(cap.bgrx())
-                    .map(|(t, (pixels, stride))| finder.before(t, pixels, stride, b));
+                    .map(|(t, (pixels, stride))| (t, follower.before(pixels, stride, b)));
                 cap.grab(b)?;
-                echo = before
-                    .zip(cap.bgrx())
-                    .and_then(|(before, (pixels, stride))| finder.after(before, pixels, stride, w));
-                if typed.is_some() {
-                    log::debug!("typed: {:?} {echo:?}", band);
-                }
             }
         }
         let t1 = Instant::now();
@@ -863,8 +865,28 @@ fn capture_loop(
             pending[1 - idx] = Some(union(pending[1 - idx], b));
         }
         pending[idx] = None;
+        // What the wheel did, at the same time, as it takes about as long.
+        let look = scrolled
+            .zip(cap.bgrx())
+            .map(|((turned, before), (pixels, stride))| {
+                let follower = &mut follower;
+                move || {
+                    let moved = follower.after(before, pixels, stride, w, turned.at)?;
+                    let step = follower.step(moved.area);
+                    Some((turned, moved, step))
+                }
+            });
+        let moved = std::thread::scope(|s| {
+            let look = look.map(|look| s.spawn(look));
+            if let Some(t) = todo {
+                cap.convert(&mut buf, t.y0 as usize, t.y1 as usize, cfg.convert_threads);
+            }
+            look.and_then(|look| look.join().ok().flatten())
+        });
+        if let Some(moved) = &moved {
+            log::debug!("scroll: {moved:?}");
+        }
         if let Some(t) = todo {
-            cap.convert(&mut buf, t.y0 as usize, t.y1 as usize, cfg.convert_threads);
             if gray {
                 let suv = buf.stride_uv();
                 let rows = t.y0 as usize / 2 * suv..(t.y1 as usize).div_ceil(2) * suv;
@@ -946,7 +968,7 @@ fn capture_loop(
                 band,
                 captured_at: origin,
                 marker_ms,
-                echo,
+                moved,
             })
             .is_err()
         {
@@ -1512,8 +1534,8 @@ fn encode_loop(
                     bytes: total,
                 });
             }
-            if let Some((typed, caret)) = job.echo.as_ref().filter(|(t, _)| t.client == c.id) {
-                c.send(Out::Text(caret.message(typed.n, frame_id)));
+            if let Some((_, moved, step)) = job.moved.as_ref().filter(|m| m.0.client == c.id) {
+                c.send(Out::Text(moved.message(*step, frame_id)));
             }
             for m in &msgs {
                 c.send(Out::Bin(m.clone()));

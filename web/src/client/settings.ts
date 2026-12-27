@@ -230,11 +230,13 @@ export function setupSettings(
 	);
 	row('滚动速度', speed);
 	check('反转滚动方向', prefs.reverse, (reverse) => savePrefs({ reverse }));
+	if (!touch)
+		check('滚动时先移动画面(试验)', prefs.ahead, (ahead) =>
+			savePrefs({ ahead })
+		);
 	check('用粘贴方式输入中文(终端里别开)', prefs.pasteIme, (pasteIme) =>
 		savePrefs({ pasteIme })
 	);
-	if (!touch)
-		check('打字先显示(试验)', prefs.echo, (echo) => savePrefs({ echo }));
 	check('灰度省流模式', prefs.eco, (eco) => {
 		savePrefs({ eco });
 		app.send(cmd.eco(eco));
