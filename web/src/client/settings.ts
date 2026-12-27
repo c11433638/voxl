@@ -7,6 +7,7 @@ import { EDGE } from './touch';
 import { pickIcon, resetIcon } from './icon';
 import type { Keyboard } from './keyboard';
 import { createLogins } from './logins';
+import { placeBeside } from './movable';
 import { notice } from './notice';
 import { prefs, savePrefs, SPEEDS } from './prefs';
 import { canPush, type Push } from './push';
@@ -302,7 +303,12 @@ export function setupSettings(
 		// A phone may have been turned.
 		if (panel.hidden && resize.isPhone) setPhoneSize();
 		panel.hidden = !panel.hidden;
+		beside();
 	});
+	const beside = () => {
+		if (!touch && !panel.hidden) placeBeside(app.tools, panel);
+	};
+	window.addEventListener('resize', beside);
 	document.addEventListener(
 		'pointerdown',
 		(e) => {

@@ -709,8 +709,12 @@ pub(crate) async fn finish(
     dir: &Path,
     name: &str,
 ) -> Result<String, Response> {
+    /// Two files of the same name may arrive at once: one after the other they get names of
+    /// their own, where otherwise the later one would replace the earlier.
+    static NAMING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let metadata = out.metadata().await.map_err(cannot_write)?;
     drop(out);
+    let naming = NAMING.lock().await;
     let dest = unique(dir, name);
     tokio::fs::rename(part, &dest).await.map_err(|e| {
         err(
@@ -718,6 +722,7 @@ pub(crate) async fn finish(
             &format!("cannot save: {e}"),
         )
     })?;
+    drop(naming);
     log::info!("uploaded {} ({} bytes)", dest.display(), metadata.len());
     #[allow(unused_mut)]
     let mut body =
@@ -857,6 +862,7 @@ pub async fn cancel_upload(
     };
     let piece = f.chunked.get(&id);
     let _lock = piece.take().await;
+    *piece.have.lock() = None;
     let _ = tokio::fs::remove_file(part_path(&dir, &id)).await;
     let _ = tokio::fs::remove_file(crate::lanes::map_path(&dir, &id)).await;
     json("{}".into())

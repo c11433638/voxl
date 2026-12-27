@@ -1,14 +1,17 @@
-// Toolbar (top right on hover; part of the floating button's sheet, see home.ts, on touch
-// devices): display picker, on-screen keyboard, trackpad mode, files, microphone and
-// fullscreen buttons.
+// Toolbar: display picker, on-screen keyboard, trackpad mode, files, microphone and
+// fullscreen buttons. Computers show it when the mouse is there, at the top right or where
+// it was dragged (movable.ts); touch devices have it in the floating button's sheet (home.ts).
 import { cmd } from '../protocol';
 import type { Hello } from '../protocol';
 import type { App } from './app';
 import { keyboardIsUp, raiseKeyboard } from './autokeyboard';
 import { el } from './app';
+import { setupMovable } from './movable';
 
 /** localStorage key that remembers trackpad mode on this device. */
 const TRACKPAD_KEY = 'voxl-trackpad';
+/** The mouse reveals the toolbar this close to it (CSS px). */
+const NEAR = 6;
 
 export function setupToolbar(
 	app: App,
@@ -121,20 +124,26 @@ export function setupToolbar(
 		clearTimeout(hideTimer);
 		if (ms) hideTimer = setTimeout(() => tools.classList.remove('show'), ms);
 	}
-	// Touch devices show the toolbar in the sheet; mice reveal it near the top edge.
+	// Touch devices show the toolbar in the sheet; mice reveal it where it is.
 	const touch = matchMedia('(pointer: coarse)').matches;
 	if (touch) {
 		tools.classList.add('touch');
 		show(0);
-	} else
+	} else {
+		setupMovable(app);
 		document.addEventListener('pointermove', (e) => {
+			if (e.pointerType !== 'mouse') return;
+			const r = tools.getBoundingClientRect();
+			const { clientX: x, clientY: y } = e;
 			if (
-				e.pointerType === 'mouse' &&
-				e.clientY < 48 &&
-				e.clientX > window.innerWidth - 160
+				x > r.left - NEAR &&
+				x < r.right + NEAR &&
+				y > r.top - NEAR &&
+				y < r.bottom + NEAR
 			)
 				show(2500);
 		});
+	}
 	// Clicks on the toolbar must not reach the desktop surface underneath.
 	for (const b of tools.querySelectorAll('button, [role="listbox"]'))
 		b.addEventListener('pointerdown', (e) => e.stopPropagation());

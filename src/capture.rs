@@ -82,8 +82,12 @@ pub struct Band {
 pub struct Capturer {
     pub conn: RustConnection,
     root: u32,
+    /// What is captured of the screen: 4:2:0 video needs even sizes, so without the last
+    /// column or row of an odd one, which other programs may set (a VNC viewer's window).
     pub width: u32,
     pub height: u32,
+    /// The screen's own size.
+    screen: (u16, u16),
     resize_pending: bool,
     pub stride: usize,
     seg: u32,
@@ -125,8 +129,8 @@ impl Capturer {
             .map_err(|e| e.to_string())?
             .reply()
             .map_err(|e| e.to_string())?;
-        let width = u32::from(geometry.width);
-        let height = u32::from(geometry.height);
+        let width = u32::from(geometry.width).max(2) & !1;
+        let height = u32::from(geometry.height).max(2) & !1;
         if screen.root_depth != 24 && screen.root_depth != 32 {
             return Err(format!("unsupported root depth {}", screen.root_depth));
         }
@@ -182,6 +186,7 @@ impl Capturer {
             root,
             width,
             height,
+            screen: (geometry.width, geometry.height),
             resize_pending: false,
             stride,
             seg,
@@ -206,9 +211,7 @@ impl Capturer {
     pub fn pump(&mut self) -> Result<(), String> {
         while let Some(ev) = self.conn.poll_for_event().map_err(|e| e.to_string())? {
             if let Event::ConfigureNotify(e) = &ev {
-                if e.window == self.root
-                    && (u32::from(e.width), u32::from(e.height)) != (self.width, self.height)
-                {
+                if e.window == self.root && (e.width, e.height) != self.screen {
                     self.resize_pending = true;
                 }
             }
@@ -335,7 +338,7 @@ impl Capturer {
             .get_geometry(self.root)
             .ok()
             .and_then(|cookie| cookie.reply().ok())
-            .is_some_and(|g| (u32::from(g.width), u32::from(g.height)) != (self.width, self.height))
+            .is_some_and(|g| (g.width, g.height) != self.screen)
     }
 
     /// Current frame pixels (BGRX, `stride` bytes per row).
