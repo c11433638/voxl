@@ -8,6 +8,8 @@ import type { Zoom } from './zoom';
 
 /** DOM button -> X button (left, middle, right, back, forward). */
 const BUTTONS = [1, 2, 3, 8, 9];
+/** DOM button -> its bit in PointerEvent.buttons. */
+const BITS = [1, 4, 2, 8, 16];
 /** Trackpad mode keeps the cursor this far (CSS px) inside the window in a zoomed-in view. */
 const EDGE = 32;
 
@@ -126,9 +128,25 @@ export function setupPointer(
 		zoom,
 	});
 
+	/** The mouse's buttons that are down on the desktop (as in PointerEvent.button). */
+	const held = new Set<number>();
+	function button(b: number, down: boolean) {
+		if (down) held.add(b);
+		else held.delete(b);
+		send(cmd.button(BUTTONS[b] || 1, down));
+	}
+
 	surface.addEventListener('pointermove', (e) => {
-		if (e.pointerType === 'touch') touch.move(e);
-		else move(e);
+		if (e.pointerType === 'touch') return touch.move(e);
+		move(e);
+		// Only the first button to go down and the last to come up have events of their own:
+		// others in between come as a move.
+		if (e.button >= 0) {
+			const down = !!(e.buttons & (BITS[e.button] ?? 0));
+			if (down !== held.has(e.button)) button(e.button, down);
+		}
+		// Let go where the page couldn't see it.
+		if (!e.buttons) for (const b of held) button(b, false);
 	});
 	surface.addEventListener('pointerdown', (e) => {
 		e.preventDefault();
@@ -143,7 +161,7 @@ export function setupPointer(
 		try {
 			surface.setPointerCapture(e.pointerId);
 		} catch {}
-		send(cmd.button(BUTTONS[e.button] || 1, true));
+		button(e.button, true);
 	});
 	surface.addEventListener('pointerup', (e) => {
 		e.preventDefault();
@@ -152,11 +170,15 @@ export function setupPointer(
 			return;
 		}
 		move(e);
-		send(cmd.button(BUTTONS[e.button] || 1, false));
+		button(e.button, false);
+		for (const b of held) button(b, false);
 	});
 	surface.addEventListener('pointercancel', (e) => {
 		if (e.pointerType === 'touch') touch.cancel(e);
-		else send(cmd.releaseAll);
+		else {
+			held.clear();
+			send(cmd.releaseAll);
+		}
 	});
 	// The touch captures the pointer to the surface, so its other events come there.
 	pad.addEventListener('pointerdown', (e) => {

@@ -269,7 +269,14 @@ fn slack(rtt: f64) -> f64 {
 }
 
 fn flow_ok(hub: &Hub, interval_ms: f64) -> bool {
-    for c in hub.video_clients() {
+    let clients = hub.video_clients();
+    if clients.iter().all(|c| c.is_stuck()) {
+        return false;
+    }
+    for c in clients {
+        if c.is_stuck() {
+            continue;
+        }
         let (n, age) = c.backlog();
         if n == 0 {
             continue;
@@ -289,9 +296,10 @@ fn flow_ok(hub: &Hub, interval_ms: f64) -> bool {
                 n,
                 age
             );
-            c.inflight.lock().clear();
-            c.needs_keyframe.store(true, Ordering::Relaxed);
-            c.started.store(false, Ordering::Relaxed);
+            c.stalled();
+            if c.is_stuck() {
+                log::warn!("client {} is stuck; not waiting for it any more", c.id);
+            }
             continue;
         }
         if n >= max_n || age > max_age {
@@ -352,7 +360,7 @@ impl RateCtl {
         let mut rate = f64::MAX;
         let mut delivered = 0f64;
         for c in clients {
-            if !c.started.load(Ordering::Relaxed) {
+            if !c.started.load(Ordering::Relaxed) || c.is_stuck() {
                 continue;
             }
             let q = c.delay.lock().queue_ms;
@@ -644,6 +652,9 @@ fn capture_loop(
             }
         }
         rc.update(&hub, &clients);
+        for c in &clients {
+            c.try_stuck();
+        }
         let want_key = clients
             .iter()
             .any(|c| c.needs_keyframe.load(Ordering::Relaxed));
@@ -1391,7 +1402,7 @@ fn encode_loop(
             .collect();
         let now = Instant::now();
         for c in hub.video_clients() {
-            if !c.started.load(Ordering::Relaxed) {
+            if !c.started.load(Ordering::Relaxed) || c.is_stuck() {
                 if !all_key {
                     continue;
                 }

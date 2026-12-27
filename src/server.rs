@@ -366,16 +366,46 @@ async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>) {
     }
     pinger.abort();
     writer.abort();
-    send_input(&s.hub, &client, InputEvent::ReleaseAll);
+    s.hub.remove_client(client.id);
+    let_go(&s.hub, &client);
     if let Some(tx) = &s.mic {
         let _ = tx.send(crate::mic::MicMsg::Stop(client.id));
     }
-    s.hub.remove_client(client.id);
     log::info!("client {} disconnected", client.id);
 }
 
 fn num<T: std::str::FromStr>(it: &mut std::str::Split<'_, char>) -> Option<T> {
     it.next()?.trim().parse().ok()
+}
+
+/// Releases what a viewer that is gone kept pressed, and only that: connections come and go
+/// (the page makes a new one when the network falters) while someone holds a key or drags.
+fn let_go(hub: &Arc<Hub>, client: &Client) {
+    let held = std::mem::take(&mut *client.held.lock());
+    for keysym in held.keys {
+        send_input(
+            hub,
+            client,
+            InputEvent::Key {
+                keysym,
+                down: false,
+            },
+        );
+    }
+    for button in held.buttons {
+        send_input(
+            hub,
+            client,
+            InputEvent::Button {
+                button,
+                down: false,
+            },
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if held.grip {
+        crate::gesture::release(hub.clone());
+    }
 }
 
 fn send_input(hub: &Hub, client: &Client, event: InputEvent) {
@@ -444,6 +474,14 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 if (button, d) == (1, 1) {
                     crate::gesture::pressed();
                 }
+                let mut held = c.held.lock();
+                if d == 1 {
+                    held.buttons.insert(button);
+                } else {
+                    held.buttons.remove(&button);
+                    held.grip &= button != 1;
+                }
+                drop(held);
                 input(InputEvent::Button {
                     button,
                     down: d == 1,
@@ -493,6 +531,7 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
             let at: Vec<i32> = it.filter_map(|v| v.parse().ok()).collect();
             let (hub, client, display) = (s.hub.clone(), c.clone(), s.display.clone());
             if cmd == "gr" && n == 0 {
+                c.held.lock().grip = false;
                 return crate::gesture::release(hub);
             }
             let hold = cmd == "ho";
@@ -505,9 +544,10 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                     }
                     _ => false,
                 };
+                client.held.lock().grip |= on;
                 // Gone meanwhile: nobody would let go of the button.
-                if on && client.tx.is_closed() {
-                    crate::gesture::release(hub);
+                if !hub.is_here(client.id) {
+                    let_go(&hub, &client);
                 }
                 client.send(Out::Text(format!(
                     "{{\"t\":\"pressed\",\"n\":{n},\"on\":{on}}}"
@@ -549,13 +589,21 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
         }
         "k" => {
             if let (Some(keysym), Some(d)) = (num::<u32>(&mut it), num::<u8>(&mut it)) {
+                if d == 1 {
+                    c.held.lock().keys.insert(keysym);
+                } else {
+                    c.held.lock().keys.remove(&keysym);
+                }
                 input(InputEvent::Key {
                     keysym,
                     down: d == 1,
                 });
             }
         }
-        "r" => input(InputEvent::ReleaseAll),
+        "r" => {
+            *c.held.lock() = Default::default();
+            input(InputEvent::ReleaseAll)
+        }
         "c" => input(InputEvent::Clipboard(crate::desktop::ClipContent::Text(
             rest.to_string(),
         ))),
@@ -609,6 +657,7 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
             s.hub.replace(c);
             c.video.store(on, Ordering::Relaxed);
             if on {
+                *c.stuck.lock() = Default::default();
                 c.inflight.lock().clear();
                 c.started.store(false, Ordering::Relaxed);
                 c.needs_keyframe.store(true, Ordering::Relaxed);
@@ -762,9 +811,10 @@ mod tests {
         "set,{\"fps\":20}",
     ];
 
-    /// Sends every command to a server that has input, a microphone and resizing wired
-    /// up, and returns (input events, microphone messages, a resize was asked for).
-    fn drive(read_only: bool) -> (usize, usize, bool) {
+    type Receiver<T> = std::sync::mpsc::Receiver<T>;
+
+    /// A server that has input, a microphone and resizing wired up, and what gets there.
+    fn server(read_only: bool) -> (AppState, Receiver<InputEvent>, Receiver<crate::mic::MicMsg>) {
         let hub = Hub::new();
         hub.width.store(1280, Ordering::Relaxed);
         hub.height.store(800, Ordering::Relaxed);
@@ -801,18 +851,52 @@ mod tests {
                 (Bytes::new(), "image/x-icon"),
             )),
         };
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let client = hub.add_client(tx);
+        (s, input_rx, mic_rx)
+    }
+
+    /// Sends it every command and returns (input events, microphone messages, a resize was
+    /// asked for).
+    fn drive(read_only: bool) -> (usize, usize, bool) {
+        let (s, input_rx, mic_rx) = server(read_only);
+        let client = s.hub.add_client(mpsc::unbounded_channel().0);
         let mut rtts = Default::default();
         for c in ALL {
             handle_text(&s, &client, c, &mut rtts);
         }
-        let resized = hub.resize_req.lock().is_some();
+        let resized = s.hub.resize_req.lock().is_some();
         (
             input_rx.try_iter().count(),
             mic_rx.try_iter().count(),
             resized,
         )
+    }
+
+    #[test]
+    fn a_viewer_that_leaves_lets_go_of_its_own_keys_only() {
+        let (s, input_rx, _mic) = server(false);
+        let [stays, leaves] = [0, 1].map(|_| s.hub.add_client(mpsc::unbounded_channel().0));
+        let mut rtts = Default::default();
+        for c in ["b,1,1", "k,65505,1"] {
+            handle_text(&s, &stays, c, &mut rtts);
+        }
+        for c in ["b,3,1", "b,3,0", "k,65,1", "k,66,1", "k,66,0"] {
+            handle_text(&s, &leaves, c, &mut rtts);
+        }
+        assert_eq!(input_rx.try_iter().count(), 7);
+        let_go(&s.hub, &leaves);
+        let left: Vec<_> = input_rx.try_iter().collect();
+        assert!(matches!(
+            left[..],
+            [InputEvent::Key {
+                keysym: 65,
+                down: false
+            }]
+        ));
+        // One that did nothing, such as a connection made in reserve.
+        let_go(&s.hub, &s.hub.add_client(mpsc::unbounded_channel().0));
+        assert_eq!(input_rx.try_iter().count(), 0);
+        let_go(&s.hub, &stays);
+        assert_eq!(input_rx.try_iter().count(), 2);
     }
 
     #[test]

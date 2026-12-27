@@ -230,6 +230,26 @@
 				opacity: 1;
 				pointer-events: auto;
 			}
+			/* Dragged elsewhere (movable.ts). */
+			#tools.dragged {
+				opacity: 1;
+				pointer-events: auto;
+			}
+			#tools.dragged,
+			#tools.dragged * {
+				cursor: grabbing;
+			}
+			#tools .grip {
+				width: 12px;
+				margin: 6px 0;
+				cursor: grab;
+				background: radial-gradient(
+						circle,
+						var(--icon-default) 1px,
+						transparent 1.5px
+					)
+					center / 5px 5px;
+			}
 			/* In the sheet of phones (home.ts): larger, with names. */
 			#tools.touch {
 				position: static;
@@ -333,6 +353,11 @@
 				#display-menu {
 					animation: none !important;
 				}
+			}
+			#tools.low #display-menu {
+				top: auto;
+				bottom: calc(100% + 8px);
+				transform-origin: bottom left;
 			}
 			.option {
 				position: relative;

@@ -408,6 +408,8 @@ on the desktop.
 A tap in a text field brings the keyboard up (on Linux desktops), and holding its space bar
 moves the desktop's text cursor on iPhones.
 The toolbar's buttons are in the sheet of the round button that floats at the side.
+On computers the toolbar shows up under the mouse near the top right; drag it anywhere else if
+it covers something, and double-click its handle to put it back.
 One of them, on Linux desktops with `ffmpeg`, opens the video that is playing on the desktop
 in the iPhone's own player, a few seconds behind: it holds out on uneven networks, can be
 paused, and goes on in a small window. Any website or program will do. A video in full screen

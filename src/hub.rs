@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 use parking_lot::Mutex;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,6 +18,31 @@ pub struct Inflight {
     pub sent: Instant,
     pub bytes: usize,
 }
+
+/// What a viewer keeps pressed on the desktop.
+#[derive(Default)]
+pub struct Held {
+    pub keys: HashSet<u32>,
+    pub buttons: HashSet<u8>,
+    /// The left button, pressed for a finger (gesture.rs).
+    pub grip: bool,
+}
+
+/// A viewer whose connection works but who shows nothing of what it gets, such as a page
+/// whose decoder is stuck. The others don't wait for it: it gets only a keyframe now and
+/// then, until it confirms one.
+#[derive(Default)]
+pub struct Stuck {
+    /// How often in a row nothing was confirmed in time, and when it last was so.
+    times: u32,
+    at: Option<Instant>,
+    now: bool,
+}
+
+/// It is stuck once nothing was confirmed so often in a row.
+const STUCK: u32 = 2;
+/// When a viewer that was stuck counts as well again.
+const WELL: Duration = Duration::from_secs(20);
 
 pub struct Client {
     pub id: u64,
@@ -47,6 +72,8 @@ pub struct Client {
     pub replaced: tokio::sync::Notify,
     /// When it was last clicked, typed or scrolled in, at first when it came.
     pub used: Mutex<Instant>,
+    pub held: Mutex<Held>,
+    pub stuck: Mutex<Stuck>,
 }
 
 /// Send->ack delay tracking: `base` is the (slowly expiring) minimum, the excess over
@@ -73,7 +100,46 @@ impl Client {
         let _ = self.tx.send(m);
     }
 
+    /// Nothing of what it got was confirmed in time: start over with a keyframe.
+    pub fn stalled(&self) {
+        let mut s = self.stuck.lock();
+        s.times += 1;
+        s.at = Some(Instant::now());
+        s.now = s.times >= STUCK;
+        self.inflight.lock().clear();
+        self.started.store(false, Ordering::Relaxed);
+        self.needs_keyframe.store(!s.now, Ordering::Relaxed);
+    }
+
+    /// Whether the others shouldn't wait for it.
+    pub fn is_stuck(&self) -> bool {
+        self.stuck.lock().now
+    }
+
+    /// Sends a stuck viewer a keyframe again, waiting longer each time (4 to 16 s).
+    pub fn try_stuck(&self) {
+        let mut s = self.stuck.lock();
+        let wait = Duration::from_secs(4 << s.times.saturating_sub(STUCK).min(2));
+        if s.now && s.at.is_none_or(|t| t.elapsed() >= wait) {
+            s.times += 1;
+            s.at = Some(Instant::now());
+            self.needs_keyframe.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn on_ack(&self, id: u32) {
+        {
+            let mut s = self.stuck.lock();
+            if s.now {
+                // It got nothing but keyframes, so it has to begin with one.
+                s.now = false;
+                s.at = Some(Instant::now());
+                self.started.store(false, Ordering::Relaxed);
+                self.needs_keyframe.store(true, Ordering::Relaxed);
+            } else if s.at.is_some_and(|t| t.elapsed() > WELL) {
+                *s = Stuck::default();
+            }
+        }
         let mut q = self.inflight.lock();
         let mut acked = 0;
         let mut sample = None;
@@ -113,13 +179,13 @@ impl Client {
         }
     }
 
-    /// Frames in flight and age of the oldest unacknowledged one.
     /// Whether someone has the picture in front of them. A phone that was put away may
     /// just fall silent, its connection staying open.
     pub fn looking(&self) -> bool {
         self.video.load(Ordering::Relaxed) && self.heard.lock().elapsed() < SILENT
     }
 
+    /// Frames in flight and age of the oldest unacknowledged one.
     pub fn backlog(&self) -> (usize, u128) {
         let q = self.inflight.lock();
         (
@@ -367,6 +433,8 @@ impl Hub {
             main: AtomicBool::new(false),
             replaced: Default::default(),
             used: Mutex::new(Instant::now()),
+            held: Default::default(),
+            stuck: Default::default(),
         });
         self.clients.lock().push(c.clone());
         c
@@ -375,6 +443,10 @@ impl Hub {
     pub fn remove_client(&self, id: u64) {
         self.clients.lock().retain(|c| c.id != id);
         self.wake();
+    }
+
+    pub fn is_here(&self, id: u64) -> bool {
+        self.clients.lock().iter().any(|c| c.id == id)
     }
 
     /// Who gets the sound. With the desktop open twice, on a computer and a phone or in two
@@ -486,6 +558,35 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_viewer_that_confirms_nothing_is_not_waited_for() {
+        let hub = Hub::new();
+        let c = hub.add_client(mpsc::unbounded_channel().0);
+        let wants = || c.needs_keyframe.swap(false, Ordering::Relaxed);
+        // Once may be the network: it starts over right away.
+        c.stalled();
+        assert!(!c.is_stuck() && wants());
+        c.stalled();
+        assert!(c.is_stuck() && !wants());
+        c.try_stuck();
+        assert!(!wants(), "asked again too early");
+        c.stuck.lock().at = Instant::now().checked_sub(Duration::from_secs(5));
+        c.try_stuck();
+        assert!(c.is_stuck() && wants());
+        c.started.store(true, Ordering::Relaxed);
+        c.on_ack(1);
+        assert!(!c.is_stuck() && wants());
+        assert!(!c.started.load(Ordering::Relaxed));
+        // Soon after, once is enough; later it isn't any more.
+        c.stalled();
+        assert!(c.is_stuck());
+        c.on_ack(2);
+        c.stuck.lock().at = Instant::now().checked_sub(WELL * 2);
+        c.on_ack(3);
+        c.stalled();
+        assert!(!c.is_stuck());
+    }
 
     /// A page with both its connections; answers them.
     fn page(hub: &Hub, name: &str) -> [Arc<Client>; 2] {
