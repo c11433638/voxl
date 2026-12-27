@@ -412,6 +412,11 @@ On computers the toolbar shows up under the mouse near the top right; drag it an
 it covers something, and double-click its handle to put it back.
 The settings begin with where the delay comes from, in milliseconds: the network's round trip,
 the server and the decoding.
+On a long way, "打字先显示" in the settings shows typed text on computers right away, where the
+desktop will draw it, until the picture of it comes (Linux desktops; an experiment, off at
+first). It learns from the first letters after each click or Enter where they go and what they
+look like, so those still take their time, and it shows nothing where the desktop draws dots
+or nothing for them, as for passwords.
 One of them, on Linux desktops with `ffmpeg`, opens the video that is playing on the desktop
 in the iPhone's own player, a few seconds behind: it holds out on uneven networks, can be
 paused, and goes on in a small window. Any website or program will do. A video in full screen

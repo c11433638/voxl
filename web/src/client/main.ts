@@ -10,6 +10,7 @@ import { createAudio } from './audio';
 import { createAwake } from './awake';
 import { createClipboard } from './clipboard';
 import { createCursor } from './cursor';
+import { createEcho } from './echo';
 import { createFiles } from './files';
 import { setupKeyboard } from './keyboard';
 import { setupHome } from './home';
@@ -128,7 +129,8 @@ function main() {
 		selected: (from, x, y, held) => selection.ended(from, x, y, held),
 		pull,
 	});
-	const keyboard = setupKeyboard(app, clipboard, onInteract);
+	const echo = createEcho(app);
+	const keyboard = setupKeyboard(app, clipboard, echo, onInteract);
 	const session = createSession(app);
 	const resize = createResize(app);
 	if (resize.isPhone) setupUpright(app);
@@ -193,6 +195,7 @@ function main() {
 				video.present(m.parts);
 				break;
 			case 'hello':
+				echo.stop();
 				app.desk.w = m.w;
 				app.desk.h = m.h;
 				app.remoteMac = m.os === 'macos';
@@ -252,6 +255,9 @@ function main() {
 			case 'pressed':
 				selection.pressed(m.n, m.on);
 				break;
+			case 'echo':
+				echo.answer(m);
+				break;
 			case 'pull':
 				pull.answer(m.on);
 				break;
@@ -263,6 +269,7 @@ function main() {
 				window.voxlStats = m;
 				awake.seen(m.fps, m.sound);
 				settings.setDelay(m);
+				echo.setDelay(m.rttMs);
 				// Also while the phone plays it instead, whose player would be silenced too.
 				audio.heard(m.sound > 0 || watch.active());
 				if (params.has('stats')) {

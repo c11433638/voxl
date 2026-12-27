@@ -94,6 +94,25 @@ export interface Selected {
 	ends: [End, End] | null;
 }
 
+/** Where typing went (echo.ts), in desktop pixels: left, top, right, bottom. */
+export interface Echo {
+	t: 'echo';
+	/** The last key that may show in this frame. */
+	n: number;
+	frame: number;
+	/** The caret, and so many pixels of background to its right. */
+	area: [number, number, number, number];
+	color: string;
+	background: string;
+	room: number;
+	/** The left edge of the caret before, and what was drawn since. */
+	from: number | null;
+	ink: [number, number, number, number] | null;
+	/** How much of that is ink, in percent. */
+	cover: number | null;
+	text: string | null;
+}
+
 /** JSON text messages from the server. */
 export type ServerMessage =
 	| Hello
@@ -110,6 +129,7 @@ export type ServerMessage =
 	| { t: 'pressed'; n: number; on: boolean }
 	/** Whether the page being pulled down is at its top. */
 	| { t: 'pull'; on: boolean }
+	| Echo
 	| { t: 'close' };
 
 /** Text commands to the server. */
@@ -138,6 +158,8 @@ export const cmd = {
 	clipboard: (text: string) => `c,${text}`,
 	richClipboard: (text: string, html: string) =>
 		`ch,${JSON.stringify({ t: text, h: html })}`,
+	/** The key or text that comes next is the `n`th that this page shows itself; 0 starts over. */
+	typed: (n: number) => `ec,${n}`,
 	/** Text to type as it is, from an input method. */
 	text: (text: string) => `t,${text}`,
 	/** The low-data picture (gray, coarser) on or off. */

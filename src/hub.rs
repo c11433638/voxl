@@ -348,6 +348,8 @@ pub struct Hub {
     pub waker: Wake,
     /// Someone pressed a key or a button since the capture thread last looked.
     pub touched: AtomicBool,
+    /// What a viewer that shows its typing itself typed last.
+    pub typed: Mutex<Option<crate::echo::Typed>>,
     pub input: Mutex<Option<std::sync::mpsc::Sender<crate::input::InputEvent>>>,
     pub last_clipboard: Mutex<Option<String>>,
     /// Files and folders on the desktop's clipboard: what /files/clip-download may send.
@@ -388,6 +390,7 @@ impl Hub {
             cursor: Mutex::new(None),
             waker: Wake::new().expect("wake"),
             touched: AtomicBool::new(false),
+            typed: Default::default(),
             input: Mutex::new(None),
             last_clipboard: Mutex::new(None),
             clip_files: Mutex::new(Vec::new()),

@@ -233,6 +233,8 @@ export function setupSettings(
 	check('用粘贴方式输入中文(终端里别开)', prefs.pasteIme, (pasteIme) =>
 		savePrefs({ pasteIme })
 	);
+	if (!touch)
+		check('打字先显示(试验)', prefs.echo, (echo) => savePrefs({ echo }));
 	check('灰度省流模式', prefs.eco, (eco) => {
 		savePrefs({ eco });
 		app.send(cmd.eco(eco));

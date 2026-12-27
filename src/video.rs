@@ -2,6 +2,7 @@
 
 use crate::capture::{Band, Capturer};
 use crate::convert::I420;
+use crate::echo::{Caret, Finder, Typed};
 use crate::encoder::{Encoded, Encoder, EncoderConfig, Planes};
 use crate::hub::wait_any;
 use crate::hub::{Hub, Inflight, Out};
@@ -45,6 +46,8 @@ struct Job {
     mb_dirty: Option<Arc<Vec<u8>>>,
     captured_at: Instant,
     marker_ms: i64,
+    /// Where typing went, for the viewer who typed.
+    echo: Option<(Typed, Caret)>,
 }
 
 fn union(a: Option<Band>, b: Band) -> Band {
@@ -638,6 +641,7 @@ fn capture_loop(
     let mut next_idx = 0usize;
     let interval = Duration::from_secs_f64(1.0 / cfg.fps as f64);
     let interval_ms = interval.as_secs_f64() * 1000.0;
+    let mut finder = Finder::default();
     let mut pace = Pace::new(cfg.fps, Instant::now());
     let mut last_motion = Instant::now();
     let mut paintover_left = 0u32;
@@ -797,10 +801,26 @@ fn capture_loop(
             Some(m) => refiner.mark(m),
             None => refiner.mark_all(),
         }
+        let mut echo = None;
         if cap.damaged {
             band = cap.take_damage()?;
             if let Some(b) = band {
+                // Xvfb's framebuffer, read in place, holds no earlier picture.
+                #[cfg(target_os = "linux")]
+                let kept = !cap.direct;
+                #[cfg(not(target_os = "linux"))]
+                let kept = false;
+                let typed = (*hub.typed.lock()).filter(|t| kept && t.is_recent());
+                let before = typed
+                    .zip(cap.bgrx())
+                    .map(|(t, (pixels, stride))| finder.before(t, pixels, stride, b));
                 cap.grab(b)?;
+                echo = before
+                    .zip(cap.bgrx())
+                    .and_then(|(before, (pixels, stride))| finder.after(before, pixels, stride, w));
+                if typed.is_some() {
+                    log::debug!("typed: {:?} {echo:?}", band);
+                }
             }
         }
         let t1 = Instant::now();
@@ -926,6 +946,7 @@ fn capture_loop(
                 band,
                 captured_at: origin,
                 marker_ms,
+                echo,
             })
             .is_err()
         {
@@ -1490,6 +1511,9 @@ fn encode_loop(
                     sent: now,
                     bytes: total,
                 });
+            }
+            if let Some((typed, caret)) = job.echo.as_ref().filter(|(t, _)| t.client == c.id) {
+                c.send(Out::Text(caret.message(typed.n, frame_id)));
             }
             for m in &msgs {
                 c.send(Out::Bin(m.clone()));

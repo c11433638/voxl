@@ -4,6 +4,7 @@ import { Bin, cmd } from '../protocol';
 import type { App } from './app';
 import { setupCaret } from './caret';
 import type { Clipboard } from './clipboard';
+import type { Typing } from './echo';
 import { notice } from './notice';
 import { pastedFiles, sendFiles } from './paste';
 import { prefs } from './prefs';
@@ -90,6 +91,7 @@ export type Keyboard = ReturnType<typeof setupKeyboard>;
 export function setupKeyboard(
 	app: App,
 	clipboard: Clipboard,
+	echo: Typing,
 	onInteract: () => void
 ) {
 	const { kbd, surface, send, isMac } = app;
@@ -140,6 +142,15 @@ export function setupKeyboard(
 		tap: boolean;
 		timer: ReturnType<typeof setTimeout>;
 	} | null = null;
+	/** What a key does to the text, for echo.ts. */
+	function foresee(e: KeyboardEvent) {
+		const command =
+			(e.ctrlKey || e.metaKey || e.altKey) && !e.getModifierState('AltGraph');
+		if (command) echo.stop();
+		else if ([...e.key].length === 1) echo.typed(e.key);
+		else if (e.key === 'Backspace') echo.back();
+		else if (!/^(Shift|CapsLock|AltGraph|NumLock)$/.test(e.key)) echo.stop();
+	}
 	const press = (code: string, ks: number) => {
 		down.set(code, ks);
 		send(cmd.key(ks, true));
@@ -208,6 +219,7 @@ export function setupKeyboard(
 			e.metaKey &&
 			!/^(Shift|Control|Alt|Meta|OS|CapsLock)/.test(e.code);
 		const key = shortcutKey(e);
+		foresee(e);
 		if (accel && !e.altKey && (key === 'v' || key === 'V') && !e.repeat) {
 			// Let the browser deliver a paste event to the hidden textarea first, so the
 			// remote clipboard holds the local contents before the shortcut lands.
@@ -275,6 +287,7 @@ export function setupKeyboard(
 		)
 			return;
 		e.preventDefault();
+		echo.stop();
 		const dt = e.clipboardData;
 		const text = dt?.getData('text/plain');
 		const html = dt?.getData('text/html');
@@ -363,13 +376,20 @@ export function setupKeyboard(
 	function commitText(text: string) {
 		if (sticky.size && text.length === 1)
 			chord(charKeysym(text.charCodeAt(0)), []);
-		else if (/^[\x20-\x7e]$/.test(text) || app.remoteMac) typeText(text);
-		else if (prefs.pasteIme) {
+		else if (/^[\x20-\x7e]$/.test(text) || app.remoteMac) {
+			echo.typed(text);
+			typeText(text);
+		} else if (prefs.pasteIme) {
+			echo.stop();
 			clipboard.noteLocal(text);
 			send(cmd.clipboard(text));
 			// Not for terminals, where this pastes the selected text instead.
 			chord(0xff63, ['shift']);
-		} else send(cmd.text(text));
+		} else {
+			if (/[\n\t]/.test(text)) echo.stop();
+			else echo.typed(text);
+			send(cmd.text(text));
+		}
 	}
 	const rest = soft
 		? setupCaret(kbd, (ks) => chord(ks, []))
@@ -416,7 +436,15 @@ export function setupKeyboard(
 		{ capture: true }
 	);
 
-	window.addEventListener('blur', releaseAll);
+	window.addEventListener('blur', () => {
+		echo.stop();
+		releaseAll();
+	});
+	surface.addEventListener('pointerdown', echo.stop, { capture: true });
+	surface.addEventListener('wheel', echo.stop, {
+		capture: true,
+		passive: true,
+	});
 	// A finger on the desktop must not raise the on-screen keyboard: only the toolbar's
 	// keyboard button does (it sets kbd.dataset.soft). Mice and pens still focus it.
 	let lastTouch = false;
