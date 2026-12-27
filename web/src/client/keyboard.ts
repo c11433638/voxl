@@ -74,6 +74,8 @@ const charKeysym = (cp: number) =>
 		? cp
 		: 0x01000000 + cp;
 
+/** Larger ones go as files (MAX_IMAGE in src/desktop.rs). */
+const MAX_PNG = 14 << 20;
 async function toPng(file: File): Promise<ArrayBuffer> {
 	if (file.type === 'image/png') return file.arrayBuffer();
 	const bmp = await createImageBitmap(file);
@@ -302,10 +304,13 @@ export function setupKeyboard(
 					chord(p.ks, p.ks === 0x56 ? ['ctrl', 'shift'] : ['ctrl']);
 			})();
 		};
+		if (image || files.length) clipboard.noteLocal(null);
 		if (image) {
 			paste(
 				toPng(image).then(
 					(png) => {
+						// More than the desktop's clipboard takes in one go.
+						if (png.byteLength > MAX_PNG) return sendFiles([image]);
 						app.sendBin(Bin.ClipImageUp, new Uint8Array(png));
 						return true;
 					},
