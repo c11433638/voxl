@@ -324,7 +324,10 @@ async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>) {
             loop {
                 iv.tick().await;
                 let t = epoch.elapsed().as_micros() as u64;
-                c.send(Out::Text(format!("{{\"t\":\"ping\",\"s\":{t}}}")));
+                let rtt = c.rtt_ms.load(Ordering::Relaxed);
+                c.send(Out::Text(format!(
+                    "{{\"t\":\"ping\",\"s\":{t},\"rtt\":{rtt}}}"
+                )));
             }
         })
     };
@@ -371,7 +374,12 @@ async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>) {
     if let Some(tx) = &s.mic {
         let _ = tx.send(crate::mic::MicMsg::Stop(client.id));
     }
-    log::info!("client {} disconnected", client.id);
+    log::info!(
+        "client {} disconnected (round trip {} ms, at best {})",
+        client.id,
+        client.rtt_ms.load(Ordering::Relaxed),
+        client.min_rtt_ms.load(Ordering::Relaxed)
+    );
 }
 
 fn num<T: std::str::FromStr>(it: &mut std::str::Split<'_, char>) -> Option<T> {
@@ -437,6 +445,10 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
     // Clicked, typed, scrolled, or in front again: this page is in use now.
     if matches!(cmd, "b" | "k" | "t" | "s" | "sp") || t == "v,1" {
         *c.used.lock() = Instant::now();
+    }
+    if matches!(cmd, "b" | "k" | "t") {
+        s.hub.touched.store(true, Ordering::Relaxed);
+        s.hub.wake();
     }
     let input = |ev| send_input(&s.hub, c, ev);
     let mut it = rest.split(',');
@@ -729,6 +741,9 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 }
                 c.min_rtt_ms
                     .store(*rtts.iter().min().unwrap(), Ordering::Relaxed);
+                let lately = rtts.iter().rev().take(6);
+                let n = lately.len() as u32;
+                c.rtt_ms.store(lately.sum::<u32>() / n, Ordering::Relaxed);
             }
         }
         _ => {}

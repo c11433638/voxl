@@ -1,6 +1,6 @@
 // The settings button in the toolbar: scrolling, input, picture, common shortcuts and
 // the connection.
-import { cmd, type Tuning, type TuningValues } from '../protocol';
+import { cmd, type Stats, type Tuning, type TuningValues } from '../protocol';
 import type { App } from './app';
 import { el, installed } from './app';
 import { EDGE } from './touch';
@@ -156,6 +156,32 @@ export function setupSettings(
 		return b;
 	};
 
+	const delay = document.createElement('p');
+	delay.title =
+		'网络:往返一次,取决于线路;服务器:从画面变化到发出;解码:从收到到显示';
+	panel.append(delay);
+	let network = 0,
+		server = 0,
+		decode = 0;
+	/** Every second: where the time goes between the desktop and this screen. */
+	function setDelay(s: Stats) {
+		network = s.rttMs;
+		// Nothing changed on the screen: the last ones still hold.
+		if (s.fps) [server, decode] = [s.pipeMs, s.decodeMs];
+		if (!panel.hidden) showDelay();
+	}
+	function showDelay() {
+		const parts: [string, number][] = [
+			['网络', network],
+			['服务器', server],
+			['解码', decode],
+		];
+		delay.textContent = `延迟:${parts
+			.filter(([, ms]) => ms)
+			.map(([name, ms]) => `${name} ${Math.round(ms)}`)
+			.join(' · ')} ms`;
+	}
+
 	const sizes = document.createElement('select');
 	sizes.addEventListener('change', () => {
 		if (resize.isPhone) resize.pickPhone(sizes.value);
@@ -302,6 +328,7 @@ export function setupSettings(
 	btn.addEventListener('click', () => {
 		// A phone may have been turned.
 		if (panel.hidden && resize.isPhone) setPhoneSize();
+		showDelay();
 		panel.hidden = !panel.hidden;
 		beside();
 	});
@@ -327,5 +354,5 @@ export function setupSettings(
 		panel.hidden = true;
 		return logins.close() || was;
 	};
-	return { setReadOnly, setSize, setTuning, setPush, close };
+	return { setReadOnly, setSize, setTuning, setPush, setDelay, close };
 }

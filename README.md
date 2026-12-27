@@ -155,7 +155,7 @@ for smooth scrolling. voxl accepts selkies' command-line flags; other selkies fl
 | `--enable-basic-auth`                                          | `true`                             | ask for a password (see [Login](#login)); `false` serves without one                                              |
 | `--basic-auth-password`                                        | `VOXL_PASSWORD`, else made up      | the password                                                                                                      |
 | `--basic-auth-user`                                            | any                                | the user name a browser's sign-in has to give                                                                     |
-| `--framerate`                                                  | `60`                               | max frames per second (`60-60` style ranges accepted)                                                             |
+| `--framerate`                                                  | `60`                               | max frames per second on average; the first ones after a pause or a key press may come sooner                      |
 | `--preset`                                                     | `superfast`; `ultrafast` if large  | x264 preset                                                                                                       |
 | `--encoder-threads`                                            | `min(4, ncpu/4)`                   | x264 sliced threads                                                                                               |
 | `--crf`                                                        | `24`                               | base quality                                                                                                      |
@@ -410,6 +410,8 @@ moves the desktop's text cursor on iPhones.
 The toolbar's buttons are in the sheet of the round button that floats at the side.
 On computers the toolbar shows up under the mouse near the top right; drag it anywhere else if
 it covers something, and double-click its handle to put it back.
+The settings begin with where the delay comes from, in milliseconds: the network's round trip,
+the server and the decoding.
 One of them, on Linux desktops with `ffmpeg`, opens the video that is playing on the desktop
 in the iPhone's own player, a few seconds behind: it holds out on uneven networks, can be
 paused, and goes on in a small window. Any website or program will do. A video in full screen

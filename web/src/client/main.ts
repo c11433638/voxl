@@ -262,6 +262,7 @@ function main() {
 				window.fps = Math.round(m.fps);
 				window.voxlStats = m;
 				awake.seen(m.fps, m.sound);
+				settings.setDelay(m);
 				// Also while the phone plays it instead, whose player would be silenced too.
 				audio.heard(m.sound > 0 || watch.active());
 				if (params.has('stats')) {
