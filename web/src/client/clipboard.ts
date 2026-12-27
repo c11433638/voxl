@@ -5,9 +5,16 @@ import type { App } from './app';
 
 /** The desktop has this long to answer a copy. */
 const COPY_MS = 3000;
+/** Text from here that the desktop reports so soon is an echo, not a copy made there. */
+const ECHO_MS = 3000;
 
 export function createClipboard(app: App) {
+	/** The desktop's text, as far as it is known here. */
 	let last: string | null = null;
+	/** When text from here last went to the desktop. */
+	let brought = -Infinity;
+	const echo = (text: string) =>
+		text === last && performance.now() - brought < ECHO_MS;
 	/** Waits for the next text from the desktop. */
 	let waiting: ((text: string) => void) | null = null;
 	let pending: string | Blob | Record<string, Blob> | null = null;
@@ -33,6 +40,14 @@ export function createClipboard(app: App) {
 		} catch {
 			// Not allowed right now (no focus); retried on the next interaction.
 		}
+	}
+	/** The user pasted this text here (null: something else), so it isn't echoed back when
+	 * the desktop reports it. */
+	function noteLocal(text: string | null) {
+		last = text;
+		brought = performance.now();
+		// Newer than what still waited to be written here.
+		pending = null;
 	}
 	window.addEventListener('focus', flush);
 
@@ -66,7 +81,7 @@ export function createClipboard(app: App) {
 			try {
 				const text = await navigator.clipboard.readText();
 				if (!text || text === last) return;
-				last = text;
+				noteLocal(text);
 				app.send(cmd.clipboard(text));
 			} catch {
 				// Not allowed: what the desktop has is pasted.
@@ -75,8 +90,9 @@ export function createClipboard(app: App) {
 		onRemoteText(text: string) {
 			waiting?.(text);
 			waiting = null;
-			if (text === last) return;
+			if (echo(text)) return;
 			last = text;
+			brought = -Infinity;
 			pending = text;
 			flush();
 		},
@@ -94,18 +110,16 @@ export function createClipboard(app: App) {
 				'';
 			waiting?.(text);
 			waiting = null;
-			if (text && text === last) return;
+			if (text && echo(text)) return;
 			last = text;
+			brought = -Infinity;
 			pending = {
 				'text/html': new Blob([html], { type: 'text/html' }),
 				'text/plain': new Blob([text], { type: 'text/plain' }),
 			};
 			flush();
 		},
-		/** Text the user pasted locally, so it isn't echoed back when the desktop reports it. */
-		noteLocal(text: string) {
-			last = text;
-		},
+		noteLocal,
 	};
 }
 
