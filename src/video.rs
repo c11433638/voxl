@@ -447,6 +447,71 @@ impl RateCtl {
     }
 }
 
+/// When the next picture may be taken: `fps` a second on average, but a few may follow each
+/// other sooner after a still moment. What an app draws after a key or a click often comes in
+/// parts, and only the first of them would be sent right away.
+struct Pace {
+    /// Between two pictures while the screen keeps changing.
+    every: Duration,
+    /// Between two pictures at least.
+    quick: Duration,
+    /// How many pictures may be taken now, as of `last`.
+    credit: f64,
+    last: Instant,
+    hurried: Instant,
+}
+
+/// Pictures that a still moment saves up.
+const MAX_CREDIT: f64 = 2.0;
+/// How often at most a key or a click lets pictures through early.
+const HURRY_EVERY: Duration = Duration::from_millis(100);
+
+impl Pace {
+    fn new(fps: u32, now: Instant) -> Self {
+        // Slightly early, so source jitter doesn't alias into dropped frames.
+        let every = Duration::from_secs_f64(0.85 / fps as f64);
+        Pace {
+            every,
+            quick: every.min(Duration::from_secs_f64(0.85 / 60.0)),
+            credit: MAX_CREDIT,
+            last: now - Duration::from_secs(1),
+            hurried: now - HURRY_EVERY,
+        }
+    }
+
+    fn credit(&self, now: Instant) -> f64 {
+        let since = now.duration_since(self.last).as_secs_f64();
+        (self.credit + since / self.every.as_secs_f64()).min(MAX_CREDIT)
+    }
+
+    /// How long to wait still. Sharpening a still screen is in no hurry (`changed` false).
+    fn wait(&self, now: Instant, changed: bool) -> Duration {
+        let since = now.duration_since(self.last);
+        if !changed {
+            return self.every.saturating_sub(since);
+        }
+        let missing = (1.0 - self.credit(now)).max(0.0);
+        self.quick
+            .saturating_sub(since)
+            .max(self.every.mul_f64(missing))
+    }
+
+    /// Someone pressed a key or a button: what comes of it shouldn't wait behind something
+    /// else that moves on the screen.
+    fn hurry(&mut self, now: Instant) {
+        if now.duration_since(self.hurried) >= HURRY_EVERY {
+            self.hurried = now;
+            let short = 2.0 - self.credit(now);
+            self.credit += short.max(0.0);
+        }
+    }
+
+    fn took(&mut self, now: Instant) {
+        self.credit = (self.credit(now) - 1.0).max(0.0);
+        self.last = now;
+    }
+}
+
 /// Regional sharpening. Blocks encoded while they changed carry motion-level quality;
 /// once a block has been still for a while it is re-encoded at paint-over quality,
 /// even while other parts of the screen keep moving (a playing video would otherwise
@@ -572,10 +637,8 @@ fn capture_loop(
     let mut pending: [Option<Band>; 2] = [Some(cap.full()), Some(cap.full())];
     let mut next_idx = 0usize;
     let interval = Duration::from_secs_f64(1.0 / cfg.fps as f64);
-    // Allow slight early capture so source jitter doesn't alias into dropped frames.
-    let min_interval = interval.mul_f64(0.85);
     let interval_ms = interval.as_secs_f64() * 1000.0;
-    let mut last_capture = Instant::now() - interval;
+    let mut pace = Pace::new(cfg.fps, Instant::now());
     let mut last_motion = Instant::now();
     let mut paintover_left = 0u32;
     let mut rc = RateCtl::new(cfg.max_kbps as f64, cfg.min_kbps as f64);
@@ -664,6 +727,8 @@ fn capture_loop(
             cap.grab(cap.full())?;
             pending = [Some(cap.full()), Some(cap.full())];
             cap.damaged = true;
+            // What changed while nobody watched is not late.
+            cap.damaged_at = None;
             full_next = true;
         }
         let paintover_due = paintover_left > 0
@@ -679,9 +744,12 @@ fn capture_loop(
             wait_any(&[cap.fd(), hub.waker.waitable()], timeout);
             continue;
         }
-        let since = last_capture.elapsed();
-        if since < min_interval {
-            let rem = min_interval - since;
+        let now = Instant::now();
+        if hub.touched.swap(false, Ordering::Relaxed) {
+            pace.hurry(now);
+        }
+        let rem = pace.wait(now, cap.damaged || want_key);
+        if !rem.is_zero() {
             wait_any(
                 &[hub.waker.waitable()],
                 (rem.as_micros() as i32 + 999) / 1000,
@@ -739,7 +807,7 @@ fn capture_loop(
         if debug_marker {
             log::info!(
                 "cap dt {:.1} ms band {:?} grab {} us",
-                last_capture.elapsed().as_secs_f64() * 1000.0,
+                pace.last.elapsed().as_secs_f64() * 1000.0,
                 band,
                 (t1 - t0).as_micros()
             );
@@ -845,7 +913,7 @@ fn capture_loop(
         } else {
             mb_dirty.take().map(Arc::new)
         };
-        last_capture = t0;
+        pace.took(t0);
         next_idx = 1 - idx;
         if job_tx
             .send(Job {
@@ -1502,6 +1570,57 @@ fn marker_age(ms: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Takes a picture whenever one may be taken, of a screen that always changes; when.
+    fn taken(pace: &mut Pace, from: Instant, ms: u64) -> Vec<u64> {
+        let mut at = Vec::new();
+        for t in 0..ms {
+            let now = from + Duration::from_millis(t);
+            if pace.wait(now, true).is_zero() {
+                pace.took(now);
+                at.push(t);
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn pictures_after_a_still_moment_come_sooner() {
+        let start = Instant::now();
+        let mut pace = Pace::new(30, start);
+        assert_eq!(taken(&mut pace, start, 120), [0, 15, 30, 57, 85, 114]);
+        // And no more than the limit over time.
+        let later = start + Duration::from_millis(120);
+        let n = taken(&mut pace, later, 2000).len();
+        assert!((69..=71).contains(&n), "{n}");
+        // Nothing to catch up on at 60 pictures a second.
+        let mut pace = Pace::new(60, start);
+        assert_eq!(taken(&mut pace, start, 60), [0, 15, 30, 45]);
+        // Sharpening keeps to the usual distance.
+        let mut pace = Pace::new(30, start);
+        pace.took(start);
+        let soon = start + Duration::from_millis(15);
+        assert!(pace.wait(soon, true).is_zero());
+        assert_eq!(pace.wait(soon, false).as_millis(), 13);
+    }
+
+    #[test]
+    fn a_key_does_not_wait_behind_a_video() {
+        let start = Instant::now();
+        let mut pace = Pace::new(30, start);
+        taken(&mut pace, start, 300);
+        // Pressed again and again: an early picture right away, and two more at most for
+        // each tenth of a second.
+        let mut n = 0;
+        for i in 0..100 {
+            let now = start + Duration::from_millis(300 + i * 10);
+            pace.hurry(now);
+            let at = taken(&mut pace, now, 10);
+            assert!(i > 0 || !at.is_empty());
+            n += at.len();
+        }
+        assert!((40..=56).contains(&n), "{n}");
+    }
 
     const W: usize = 1280;
     const H: usize = 768;

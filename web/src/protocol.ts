@@ -97,7 +97,8 @@ export interface Selected {
 /** JSON text messages from the server. */
 export type ServerMessage =
 	| Hello
-	| { t: 'ping'; s: number }
+	/** `rtt`: the round trip lately in ms, 0 = not known yet. */
+	| { t: 'ping'; s: number; rtt: number }
 	| { t: 'clip'; d: string }
 	| { t: 'clipFiles'; d: { path: string; dir: boolean }[] }
 	| { t: 'clipHtml'; d: string; text: string | null }
@@ -202,6 +203,8 @@ export interface Stats {
 	kbps: number;
 	decodeMs: number;
 	pipeMs: number;
+	/** The network's round trip in ms, 0 = not known yet. */
+	rttMs: number;
 	codec: string | null;
 	stripes: number;
 	dropped: number;

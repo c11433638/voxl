@@ -54,6 +54,8 @@ pub struct Client {
     pub inflight: Mutex<VecDeque<Inflight>>,
     /// Smoothed min RTT (ms), from pings.
     pub min_rtt_ms: AtomicU32,
+    /// The round trip lately (ms), an average; 0 = not known yet.
+    pub rtt_ms: AtomicU32,
     /// Exponentially-weighted estimate of delivered bytes/sec, from acks.
     pub delivered: Mutex<RateEst>,
     /// Asked for a desktop that fits a phone (phone.rs).
@@ -344,6 +346,8 @@ pub struct Hub {
     pub cursor: Mutex<Option<Bytes>>,
     /// Wakes the capture thread (acks, joins, keyframe requests).
     pub waker: Wake,
+    /// Someone pressed a key or a button since the capture thread last looked.
+    pub touched: AtomicBool,
     pub input: Mutex<Option<std::sync::mpsc::Sender<crate::input::InputEvent>>>,
     pub last_clipboard: Mutex<Option<String>>,
     /// Files and folders on the desktop's clipboard: what /files/clip-download may send.
@@ -383,6 +387,7 @@ impl Hub {
             stripes: Mutex::new(Vec::new()),
             cursor: Mutex::new(None),
             waker: Wake::new().expect("wake"),
+            touched: AtomicBool::new(false),
             input: Mutex::new(None),
             last_clipboard: Mutex::new(None),
             clip_files: Mutex::new(Vec::new()),
@@ -415,6 +420,7 @@ impl Hub {
             audio: AtomicBool::new(false),
             inflight: Mutex::new(VecDeque::new()),
             min_rtt_ms: AtomicU32::new(0),
+            rtt_ms: AtomicU32::new(0),
             delivered: Mutex::new(RateEst {
                 window_start: Instant::now(),
                 bytes: 0,

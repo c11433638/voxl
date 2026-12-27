@@ -79,6 +79,7 @@ const st = {
 	sound: 0,
 	decodeMs: 0,
 	pipeMs: 0,
+	rttMs: 0,
 	lastReport: performance.now(),
 	dropped: 0,
 };
@@ -222,6 +223,7 @@ function onText(s: string) {
 	}
 	if (m.t === 'ping') {
 		send(cmd.pong(m.s));
+		st.rttMs = m.rtt;
 		const took = Date.now() - m.s / 1000;
 		soonest = Math.min(soonest, took);
 		if (took - soonest < LATE_MS) works();
@@ -503,6 +505,7 @@ setInterval(() => {
 		kbps: (st.bytes * 8) / 1000 / dt,
 		decodeMs: n ? st.decodeMs / n : 0,
 		pipeMs: n ? st.pipeMs / n : 0,
+		rttMs: st.rttMs,
 		codec: stripes[0]?.codec ?? null,
 		stripes: layout.length,
 		dropped: st.dropped,
