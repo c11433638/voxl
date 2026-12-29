@@ -42,7 +42,11 @@ default = ["pulseaudio"]
 pulseaudio = []
 
 [dependencies]
-wtransport = { version = "=0.6.1", default-features = false, features = ["ring", "self-signed"] }
+wtransport = { version = "=0.6.1", default-features = false, features = [
+	"quinn",
+	"ring",
+	"self-signed",
+] }
 tokio = { version = "1", features = [
 	"rt-multi-thread",
 	"macros",

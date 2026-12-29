@@ -480,7 +480,6 @@ async fn handle_socket(
                         old.conn.rtt().as_millis()
                     );
                     drop(old);
-                    writer_client.audio.store(false, Ordering::Relaxed);
                     if sink
                         .send(Message::Text(r#"{"t":"wtEnd"}"#.into()))
                         .await

@@ -11,7 +11,10 @@ use tokio::{
     sync::{mpsc, Semaphore},
     time::timeout,
 };
-use wtransport::{Connection, Endpoint, Identity, SendStream, ServerConfig};
+use wtransport::{
+    config::QuicTransportConfig, quinn::congestion::BbrConfig, Connection, Endpoint, Identity,
+    SendStream, ServerConfig,
+};
 
 struct Offer {
     origin: String,
@@ -45,10 +48,15 @@ impl Broker {
             let pin = auto.then(|| *identity.certificate_chain().as_slice()[0].hash().as_ref());
             let addr = addr.parse()?;
             let config = move |identity| {
+                let mut transport = QuicTransportConfig::default();
+                // The default takes every loss for congestion: with 4% loss at 240 ms it
+                // lets out less than 200 kbps, and picture and sound pile up behind it.
+                transport
+                    .congestion_controller_factory(Arc::new(BbrConfig::default()))
+                    .keep_alive_interval(Some(Duration::from_secs(5)));
                 ServerConfig::builder()
                     .with_bind_address(addr)
-                    .with_identity(identity)
-                    .keep_alive_interval(Some(Duration::from_secs(5)))
+                    .with_custom_transport(identity, transport)
                     .build()
             };
             let endpoint = Arc::new(Endpoint::server(config(identity))?);
@@ -105,9 +113,14 @@ impl Broker {
                                 let pass = conn.receive_datagram().await.ok()?;
                                 let proof = routes
                                     .proof(std::str::from_utf8(&pass).ok()?, crate::login::now())?;
-                                conn.send_datagram(proof).ok()?;
-                                for _ in 0..16 {
+                                conn.send_datagram(&proof).ok()?;
+                                for _ in 0..32 {
                                     let ping = conn.receive_datagram().await.ok()?;
+                                    // The page asks again until an answer gets through.
+                                    if ping[..] == pass[..] {
+                                        conn.send_datagram(&proof).ok()?;
+                                        continue;
+                                    }
                                     if ping.len() != 8 {
                                         return None;
                                     }

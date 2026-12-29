@@ -244,6 +244,9 @@ on TCP 26991, add these options to the existing voxl command and allow UDP
 --wt-bind=0.0.0.0:26991 --wt-origins=https://desktop.example.com:26991
 ```
 
+`0.0.0.0` is IPv4 only. If the name has an IPv6 address as well, bind to
+`[::]:26991`: browsers would try that address and stay on TCP otherwise.
+
 The equivalent environment variables are `VOXL_WT_BIND` and `VOXL_WT_ORIGINS`.
 Use a comma-separated list of public HTTPS origins with no path. Only include
 routes that forward UDP to this listener. TCP-only tunnels and other routes

@@ -562,12 +562,18 @@ impl Hub {
                     return None;
                 }
                 // Audio may reconnect after a handover. Consult the current main socket
-                // every time, including when the previous main is still closing.
+                // every time, including when the previous main is still closing. One made in
+                // doubt isn't that yet: a page drops most of them again.
                 let page = match c.page.get() {
-                    Some(name) => clients
-                        .iter()
-                        .rev()
-                        .find(|p| p.main.load(Ordering::Relaxed) && p.page.get() == Some(name))?,
+                    Some(name) => {
+                        let mut mains = clients.iter().rev().filter(|p| {
+                            p.main.load(Ordering::Relaxed) && p.page.get() == Some(name)
+                        });
+                        let newest = mains.clone().next()?;
+                        mains
+                            .find(|p| p.watched.load(Ordering::Relaxed))
+                            .unwrap_or(newest)
+                    }
                     None => c,
                 };
                 if page.waits.load(Ordering::Relaxed)
@@ -837,6 +843,31 @@ mod tests {
         assert_eq!(hub.listener(), Some(late.id));
         hub.remove_client(a.id);
         assert_eq!(hub.listener(), None);
+    }
+
+    #[test]
+    fn a_connection_made_in_doubt_leaves_the_sound_alone() {
+        let hub = Hub::new();
+        let [phone, _phone_sound] = page(&hub, "phone");
+        let [computer, computer_sound] = page(&hub, "computer");
+        for c in [&phone, &computer] {
+            c.watched.store(true, Ordering::Relaxed);
+        }
+        assert_eq!(hub.listener(), Some(computer_sound.id));
+        let spare = hub.add_client(mpsc::unbounded_channel().0);
+        spare.page.set("computer".into()).unwrap();
+        spare.main.store(true, Ordering::Relaxed);
+        *spare.used.lock() = *phone.used.lock() - Duration::from_secs(9);
+        // Neither to the other page, nor away with the sound on the main connection.
+        assert_eq!(hub.listener(), Some(computer_sound.id));
+        hub.remove_client(computer_sound.id);
+        computer.audio.store(true, Ordering::Relaxed);
+        assert_eq!(hub.listener(), Some(computer.id));
+        // It takes over.
+        spare.watched.store(true, Ordering::Relaxed);
+        spare.audio.store(true, Ordering::Relaxed);
+        *spare.used.lock() = Instant::now();
+        assert_eq!(hub.listener(), Some(spare.id));
     }
 
     #[test]

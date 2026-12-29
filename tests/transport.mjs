@@ -371,3 +371,38 @@ test('route probe works with only the Safari datagram factory', async (t) => {
 	assert.equal(times.length, 6);
 	assert.equal(closed, true);
 });
+
+test('route probe asks again when its question or the answer is lost', async (t) => {
+	const previous = globalThis.WebTransport;
+	t.after(() => {
+		globalThis.WebTransport = previous;
+	});
+	let asked = 0;
+	globalThis.WebTransport = class {
+		ready = Promise.resolve();
+		closed = new Promise(() => {});
+		constructor() {
+			let answers;
+			this.datagrams = {
+				readable: new ReadableStream({
+					start(c) {
+						answers = c;
+					},
+				}),
+				writable: new WritableStream({
+					write(d) {
+						if (d.length !== 8 && ++asked === 1) return;
+						answers.enqueue(d);
+						// The answer to one that was only late.
+						if (d.length !== 8) answers.enqueue(d);
+					},
+				}),
+			};
+		}
+		close() {}
+	};
+	const times = await probeQuic('https://localhost', null, 'mock', 'mock');
+	assert.equal(asked, 2);
+	assert.equal(times.length, 6);
+	assert.ok(times.every((ms) => ms >= 0 && ms < 1000));
+});

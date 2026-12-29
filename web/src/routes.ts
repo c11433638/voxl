@@ -133,7 +133,9 @@ export function createChooser(o: {
 			probeQuic(origin, pin, p.pass, p.proof).catch((): number[] => []),
 		]);
 		if (tcp.score === null || times.length < 4) return tcp;
-		while (times.length < 6) times.push(LOST_MS);
+		// What is lost of the picture is there again after about another round trip.
+		const usual = rate(times).rtt;
+		while (times.length < 6) times.push(2 * usual + 50);
 		const udp = rate(times);
 		// Input still goes through TCP. Account for both paths, weighting
 		// the picture twice as much as control traffic.

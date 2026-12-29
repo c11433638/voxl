@@ -291,6 +291,9 @@ function dial(route: Route): WebSocket {
 				works();
 				onVideo(b);
 				break;
+			case Bin.Audio:
+				if (!waits && !muted && !media?.active) onAudio(b);
+				break;
 			case Bin.Cursor:
 				post({ t: 'cursor', buf: e.data }, [e.data]);
 				break;
@@ -378,7 +381,12 @@ setInterval(() => {
 
 function connectSound() {
 	if (media?.active) {
-		send(cmd.audio(wantAudio && !muted));
+		const on = wantAudio && !muted;
+		send(cmd.audio(on));
+		const old = soundWs;
+		if (!on || old?.readyState !== WebSocket.OPEN) dropSoundWs();
+		// It plays on until the server knows both.
+		else setTimeout(() => old.send(cmd.audio(false)), 200);
 		return;
 	}
 	if (!wantAudio || muted || ws?.readyState !== WebSocket.OPEN) return;
@@ -386,19 +394,24 @@ function connectSound() {
 	const sock = socket(over.get(ws)!, true);
 	soundWs = sock;
 	sock.binaryType = 'arraybuffer';
-	sock.addEventListener('open', () => sock.send(cmd.audio(true)));
+	sock.addEventListener('open', () => {
+		sock.send(cmd.audio(true));
+		// After QUIC the sound went on over the main connection until here.
+		if (soundWs === sock && !media?.active) send(cmd.audio(false));
+	});
 	sock.addEventListener('close', () => setTimeout(connectSound, 1000));
 	sock.addEventListener('message', (e: MessageEvent<string | ArrayBuffer>) => {
-		if (
-			typeof e.data === 'string' ||
-			soundWs !== sock ||
-			media?.active ||
-			waits
-		)
-			return;
+		if (typeof e.data === 'string' || soundWs !== sock || waits) return;
 		const b = new Uint8Array(e.data);
 		if (b[0] === Bin.Audio) onAudio(b);
 	});
+}
+
+/** The sound comes over QUIC now. */
+function dropSoundWs() {
+	const old = soundWs;
+	soundWs = null;
+	old?.close();
 }
 
 function onText(s: string) {
@@ -424,6 +437,7 @@ function onText(s: string) {
 					onVideo(b);
 				},
 				audio: (b) => {
+					dropSoundWs();
 					if (!waits && !muted) onAudio(b);
 				},
 				hello: onText,
@@ -437,7 +451,6 @@ function onText(s: string) {
 					media = null;
 					retryLater();
 					send('wt,0');
-					send(cmd.audio(false));
 					connectSound();
 				},
 			});
@@ -455,8 +468,6 @@ function onText(s: string) {
 		}
 		switched();
 		media.start();
-		soundWs?.close();
-		soundWs = null;
 		connectSound();
 		return;
 	}
@@ -466,7 +477,6 @@ function onText(s: string) {
 		media?.close(true);
 		media = null;
 		resetDecoder();
-		send(cmd.audio(false));
 		connectSound();
 		return;
 	}
@@ -912,8 +922,10 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 			break;
 		case 'audio':
 			muted = !m.on;
-			if (muted && !media?.active) soundWs?.close();
-			else connectSound();
+			if (muted && !media?.active) {
+				soundWs?.close();
+				send(cmd.audio(false));
+			} else connectSound();
 			break;
 		case 'connect':
 			wantSocket = m.on;

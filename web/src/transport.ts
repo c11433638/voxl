@@ -498,8 +498,13 @@ export async function probeQuic(
 		await wt.ready;
 		const writer = datagramWriter(wt.datagrams);
 		const reader = wt.datagrams.readable.getReader();
-		await writer.write(new TextEncoder().encode(pass));
+		// This datagram or its answer may get lost, like any other.
+		const ask = () =>
+			void writer.write(new TextEncoder().encode(pass)).catch(() => {});
+		interval = setInterval(ask, 300);
+		ask();
 		const hello = await reader.read();
+		clearInterval(interval);
 		if (hello.done || new TextDecoder().decode(hello.value) !== proof)
 			return [];
 		let sent = 0;
@@ -515,6 +520,8 @@ export async function probeQuic(
 		while (took.length < 6) {
 			const r = await reader.read().catch(() => null);
 			if (!r || r.done) break;
+			// A second answer to the question.
+			if (r.value.length !== 8) continue;
 			took.push(performance.now() - view(r.value).getFloat64(0));
 		}
 		return took;
