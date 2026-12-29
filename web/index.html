@@ -144,12 +144,6 @@
 				pointer-events: none;
 				object-fit: fill;
 			}
-			/* What the wheel scrolls, until the next picture comes (scroll.ts). */
-			#scroll {
-				position: absolute;
-				z-index: 1;
-				pointer-events: none;
-			}
 			/* On-screen so mobile browsers will open the soft keyboard for it. */
 			#kbd {
 				position: fixed;
@@ -547,7 +541,7 @@
 				top: 8px;
 				right: 8px;
 				bottom: 8px;
-				width: min(360px, calc(100vw - 16px));
+				width: min(400px, calc(100vw - 16px));
 				z-index: 4;
 				display: none;
 				flex-direction: column;
@@ -673,9 +667,15 @@
 				max-width: 60%;
 			}
 			#files-crumbs svg.i {
+				flex: none;
 				color: var(--text-muted);
 				padding: 0;
 				margin: 0 -2px;
+			}
+			#files-crumbs span {
+				flex: none;
+				padding-left: 6px;
+				color: var(--text-muted);
 			}
 			#files-list {
 				flex: 1;
@@ -684,20 +684,60 @@
 				scrollbar-width: thin;
 				scrollbar-color: #ffffff29 transparent;
 			}
-			.f-row {
+			.f-row,
+			.f-note {
 				display: flex;
 				align-items: center;
 				gap: 6px;
-				height: 32px;
-				padding: 0 8px 0 4px;
+				min-height: 32px;
+				padding: 0 4px 0 calc(2px + var(--depth, 0) * 16px);
 				border-radius: 6px;
+			}
+			.f-row {
 				cursor: pointer;
+			}
+			.f-note {
+				padding-left: calc(24px + var(--depth, 0) * 16px);
+				color: var(--text-muted);
 			}
 			.f-row:hover {
 				background: var(--state-hover);
 			}
 			.f-row:active {
 				background: var(--state-pressed);
+			}
+			.f-row:focus-visible {
+				outline: 2px solid var(--accent);
+				outline-offset: -2px;
+			}
+			/* Uploads go here. */
+			.f-row.here {
+				background: var(--accent-subtle);
+			}
+			.f-turn {
+				flex: none;
+				width: 16px;
+				margin-right: -4px;
+			}
+			.f-turn svg.i {
+				display: block;
+				width: 16px;
+				height: 16px;
+				padding: 0;
+				transition: transform 0.12s;
+			}
+			.f-row[aria-expanded='true'] .f-turn svg.i {
+				transform: rotate(90deg);
+			}
+			.f-ico {
+				flex: none;
+			}
+			.f-text {
+				flex: 1;
+				min-width: 0;
+				display: flex;
+				align-items: baseline;
+				gap: 8px;
 			}
 			.f-row .f-name {
 				flex: 1;
@@ -720,17 +760,57 @@
 			.f-row:hover svg.i {
 				color: var(--icon-strong);
 			}
-			/* Download a folder as a zip: shown in place of the date on hover. */
-			.f-row .f-dl {
-				display: none;
-				margin: 0 -4px 0 0;
+			.f-row .ib {
+				flex: none;
 			}
-			.f-row:hover .f-dl,
-			.f-row .f-dl:focus-visible {
-				display: inline-flex;
-			}
-			.f-row:hover .f-dl + .f-meta {
+			/* Out of the way of the button beside it, which is needed more often. */
+			.f-trash {
 				display: none;
+			}
+			.f-row:hover .f-trash,
+			.f-row:focus-within .f-trash {
+				display: inline-grid;
+			}
+			/* Fingers: higher rows with the name above the size, and all the buttons. */
+			@media (pointer: coarse) {
+				#files-crumbs a {
+					height: 36px;
+				}
+				.f-row {
+					min-height: 48px;
+				}
+				.f-text {
+					flex-direction: column;
+					align-items: stretch;
+					gap: 3px;
+				}
+				.f-row .f-name {
+					flex: none;
+					font-size: 15px;
+					line-height: 20px;
+				}
+				.f-row .f-meta:empty {
+					display: none;
+				}
+				.f-row .ib {
+					display: inline-grid;
+					width: 40px;
+					height: 44px;
+				}
+				.f-row .f-dl svg.i {
+					color: var(--icon-title);
+				}
+				#files header {
+					height: 44px;
+				}
+				#files header .ib {
+					width: 36px;
+					height: 36px;
+				}
+				#files header .btn {
+					height: 34px;
+					padding: 4px 8px;
+				}
 			}
 			.f-empty {
 				display: flex;
@@ -810,8 +890,50 @@
 				transition: width 0.15s;
 			}
 			.f-up.done .f-bar,
-			.f-up.err .f-bar {
+			.f-up.err .f-bar,
+			.f-up.ready .f-bar {
 				display: none;
+			}
+			/* Nobody knows how long: a zip that is made meanwhile. */
+			.f-up.endless .f-bar i {
+				width: 30% !important;
+				animation: endless 1.2s ease-in-out infinite alternate;
+			}
+			@keyframes endless {
+				to {
+					transform: translateX(233%);
+				}
+			}
+			/* Downloads have more to say: that goes below the name. */
+			.f-up.dl .f-up-top {
+				flex-wrap: wrap;
+				gap: 6px 8px;
+			}
+			.f-up.dl .f-meta {
+				order: 1;
+				flex: 1 0 100%;
+				white-space: normal;
+			}
+			.f-do {
+				padding: 6px 12px;
+				border: 1px solid var(--accent);
+				border-radius: 6px;
+				background: var(--accent);
+				color: #fff;
+				font: inherit;
+				cursor: pointer;
+			}
+			.f-do.plain {
+				border-color: #57708c;
+				background: transparent;
+				color: var(--text-weak);
+			}
+			@media (pointer: coarse) {
+				.f-do {
+					min-height: 38px;
+					padding: 6px 16px;
+					font-size: 15px;
+				}
 			}
 			#files footer {
 				padding: 8px 8px 4px;
@@ -983,8 +1105,7 @@
 			#paused button,
 			#watching button,
 			.f-ask button,
-			.f-cancel,
-			.f-trash {
+			.f-cancel {
 				padding: 6px 10px;
 				border: 1px solid #57708c;
 				border-radius: 6px;
@@ -1099,8 +1220,9 @@
 				box-sizing: border-box;
 				overflow-wrap: anywhere;
 			}
-			.notice a {
+			.notice .notice-link {
 				color: #9ecbff;
+				text-align: left;
 			}
 			/* Tools and switching programs on phones (home.ts): a button that floats at one side.
 			 * The bottom of the screen is where iPhones take swipes for themselves. */
@@ -1520,8 +1642,7 @@
 				color: #fff;
 				font: 16px/1.5 var(--font);
 			}
-			.f-cancel,
-			.f-trash {
+			.f-cancel {
 				padding: 2px 8px;
 				color: var(--text-weak);
 			}
@@ -1564,7 +1685,6 @@
 		<div id="pad" hidden></div>
 		<div id="surface" tabindex="0">
 			<canvas id="screen"></canvas>
-			<canvas id="scroll" hidden></canvas>
 			<div id="pointer" class="none"></div>
 		</div>
 		<textarea
@@ -1846,7 +1966,7 @@
 			</header>
 			<div class="body">
 				<nav id="files-crumbs" aria-label="当前位置"></nav>
-				<div id="files-list"></div>
+				<div id="files-list" role="tree" aria-label="共享文件夹"></div>
 				<div id="files-uploads"></div>
 			</div>
 			<footer></footer>

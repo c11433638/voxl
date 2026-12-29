@@ -113,11 +113,6 @@ struct SmoothScroll {
     xi_first_event: u8,
 }
 
-/// Whether the desktop can be scrolled by less than a wheel's notch.
-pub fn scrolls_smoothly(display: Option<&str>) -> bool {
-    RustConnection::connect(display).is_ok_and(|(conn, _)| SmoothScroll::detect(&conn).is_some())
-}
-
 impl SmoothScroll {
     fn detect(conn: &RustConnection) -> Option<Self> {
         use x11rb::connection::RequestConnection;

@@ -5,7 +5,6 @@ use crate::convert::I420;
 use crate::encoder::{Encoded, Encoder, EncoderConfig, Planes};
 use crate::hub::wait_any;
 use crate::hub::{Hub, Inflight, Out};
-use crate::scroll::{Follower, Moved, Turned};
 use bytes::Bytes;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -31,6 +30,8 @@ pub struct VideoConfig {
     pub coalesce: Duration,
     pub stripes: u32,
     pub adaptive_threads: bool,
+    /// Leave as much of the CPU as possible to the desktop's programs (see tuning.rs).
+    pub small: bool,
 }
 
 struct Job {
@@ -46,8 +47,6 @@ struct Job {
     mb_dirty: Option<Arc<Vec<u8>>>,
     captured_at: Instant,
     marker_ms: i64,
-    /// What the wheel moved, for the viewer who turned it, and how many rows a notch is.
-    moved: Option<(Turned, Moved, Option<u32>)>,
 }
 
 fn union(a: Option<Band>, b: Band) -> Band {
@@ -109,6 +108,7 @@ pub fn spawn(
             }
             drop(cap);
             let _ = encode.join();
+            crate::small::give_back();
             #[cfg(target_os = "macos")]
             let display_request = hub.display_req.lock().take();
             #[cfg(target_os = "macos")]
@@ -189,7 +189,10 @@ fn build(cfg: &VideoConfig, hub: &Arc<Hub>) -> Result<Pipeline, String> {
     hub.height.store(h, Ordering::Relaxed);
     hub.activity.reset(w, h);
     let preset = cfg.preset.as_deref();
-    let preset = preset.unwrap_or_else(|| crate::encoder::preset(w, h));
+    let preset = preset.unwrap_or_else(|| match cfg.small {
+        true => crate::encoder::LIGHT,
+        false => crate::encoder::preset(w, h),
+    });
     log::info!(
         "capturing {}x{} @ {} fps, preset {} threads {}",
         w,
@@ -466,6 +469,8 @@ struct Pace {
 
 /// Pictures that a still moment saves up.
 const MAX_CREDIT: f64 = 2.0;
+/// The small mode goes down to 7 pictures a second.
+const SLOWEST: Duration = Duration::from_millis(140);
 /// How often at most a key or a click lets pictures through early.
 const HURRY_EVERY: Duration = Duration::from_millis(100);
 
@@ -499,6 +504,15 @@ impl Pace {
             .max(self.every.mul_f64(missing))
     }
 
+    /// In the small mode, a picture that takes `cost` to make is followed by a rest of that
+    /// length, so that the programs being watched get to run too. A few pictures after a
+    /// still moment still come at once (see `credit`).
+    fn rest(&mut self, cost: Duration, base: Duration) {
+        let now = self.last;
+        self.credit = self.credit(now);
+        self.every = (cost * 2).clamp(base, base.max(SLOWEST));
+    }
+
     /// Someone pressed a key or a button: what comes of it shouldn't wait behind something
     /// else that moves on the screen.
     fn hurry(&mut self, now: Instant) {
@@ -512,6 +526,31 @@ impl Pace {
     fn took(&mut self, now: Instant) {
         self.credit = (self.credit(now) - 1.0).max(0.0);
         self.last = now;
+    }
+}
+
+/// How long a picture takes to make, averaged over the latest: more on a slow machine, and
+/// when others want the CPU as well.
+#[derive(Default)]
+struct Cost {
+    encoded: u64,
+    us: u64,
+    mean_us: f64,
+}
+
+impl Cost {
+    fn of_late(&mut self, s: &crate::hub::Stats) -> Option<Duration> {
+        let encoded = s.encoded.load(Ordering::Relaxed);
+        let us = [&s.encode_us, &s.convert_us, &s.grab_us].map(|v| v.load(Ordering::Relaxed));
+        let us: u64 = us.iter().sum();
+        let n = encoded.saturating_sub(std::mem::replace(&mut self.encoded, encoded));
+        let spent = us.saturating_sub(std::mem::replace(&mut self.us, us));
+        // The first time covers everything since the start.
+        if n == 0 || n == encoded {
+            return None;
+        }
+        self.mean_us += (spent as f64 / n as f64 - self.mean_us) * 0.15;
+        Some(Duration::from_micros(self.mean_us as u64))
     }
 }
 
@@ -641,8 +680,12 @@ fn capture_loop(
     let mut next_idx = 0usize;
     let interval = Duration::from_secs_f64(1.0 / cfg.fps as f64);
     let interval_ms = interval.as_secs_f64() * 1000.0;
-    let mut follower = Follower::new(*hub.turned.lock());
     let mut pace = Pace::new(cfg.fps, Instant::now());
+    let mut cost = Cost::default();
+    if cfg.small {
+        pace.every = interval;
+    }
+    let usual = pace.every;
     let mut last_motion = Instant::now();
     let mut paintover_left = 0u32;
     let mut rc = RateCtl::new(cfg.max_kbps as f64, cfg.min_kbps as f64);
@@ -693,11 +736,11 @@ fn capture_loop(
         }
         let clients = hub.video_clients();
         if clients.is_empty() {
-            if had_clients {
+            if std::mem::replace(&mut had_clients, false) {
                 rc = RateCtl::new(cfg.max_kbps as f64, cfg.min_kbps as f64);
                 hub.target_kbps.store(rc.target as u32, Ordering::Relaxed);
+                crate::small::give_back();
             }
-            had_clients = false;
             hub.gray.store(false, Ordering::Relaxed);
             wait_any(&[cap.fd(), hub.waker.waitable()], 500);
             continue;
@@ -722,12 +765,6 @@ fn capture_loop(
         for c in &clients {
             c.try_stuck();
         }
-        if let Some(rest) = follower.rest(*hub.turned.lock()) {
-            log::debug!("scroll: {rest:?}");
-            for c in clients.iter().filter(|c| c.id == rest.client) {
-                c.send(Out::Text(rest.message()));
-            }
-        }
         let want_key = clients
             .iter()
             .any(|c| c.needs_keyframe.load(Ordering::Relaxed));
@@ -744,9 +781,7 @@ fn capture_loop(
         let paintover_due = paintover_left > 0
             && last_motion.elapsed() >= Duration::from_millis(cfg.paintover_delay_ms);
         if !cap.damaged && !want_key && !paintover_due {
-            let timeout = if follower.is_busy() {
-                20
-            } else if paintover_left == 0 {
+            let timeout = if paintover_left == 0 {
                 100
             } else {
                 cfg.paintover_delay_ms
@@ -809,19 +844,9 @@ fn capture_loop(
             Some(m) => refiner.mark(m),
             None => refiner.mark_all(),
         }
-        let mut scrolled = None;
         if cap.damaged {
             band = cap.take_damage()?;
             if let Some(b) = band {
-                // Xvfb's framebuffer, read in place, holds no earlier picture.
-                #[cfg(target_os = "linux")]
-                let kept = !cap.direct;
-                #[cfg(not(target_os = "linux"))]
-                let kept = false;
-                let turned = follower.look(*hub.turned.lock()).filter(|_| kept);
-                scrolled = turned
-                    .zip(cap.bgrx())
-                    .map(|(t, (pixels, stride))| (t, follower.before(pixels, stride, b)));
                 cap.grab(b)?;
             }
         }
@@ -865,28 +890,9 @@ fn capture_loop(
             pending[1 - idx] = Some(union(pending[1 - idx], b));
         }
         pending[idx] = None;
-        // What the wheel did, at the same time, as it takes about as long.
-        let look = scrolled
-            .zip(cap.bgrx())
-            .map(|((turned, before), (pixels, stride))| {
-                let follower = &mut follower;
-                move || {
-                    let moved = follower.after(before, pixels, stride, w, turned.at)?;
-                    let step = follower.step(moved.area);
-                    Some((turned, moved, step))
-                }
-            });
-        let moved = std::thread::scope(|s| {
-            let look = look.map(|look| s.spawn(look));
-            if let Some(t) = todo {
-                cap.convert(&mut buf, t.y0 as usize, t.y1 as usize, cfg.convert_threads);
-            }
-            look.and_then(|look| look.join().ok().flatten())
-        });
-        if let Some(moved) = &moved {
-            log::debug!("scroll: {moved:?}");
-        }
         if let Some(t) = todo {
+            let threads = if cfg.small { 1 } else { cfg.convert_threads };
+            cap.convert(&mut buf, t.y0 as usize, t.y1 as usize, threads);
             if gray {
                 let suv = buf.stride_uv();
                 let rows = t.y0 as usize / 2 * suv..(t.y1 as usize).div_ceil(2) * suv;
@@ -956,6 +962,11 @@ fn capture_loop(
             mb_dirty.take().map(Arc::new)
         };
         pace.took(t0);
+        if cfg.small {
+            if let Some(cost) = cost.of_late(&hub.stats) {
+                pace.rest(cost, usual);
+            }
+        }
         next_idx = 1 - idx;
         if job_tx
             .send(Job {
@@ -968,7 +979,6 @@ fn capture_loop(
                 band,
                 captured_at: origin,
                 marker_ms,
-                moved,
             })
             .is_err()
         {
@@ -1148,7 +1158,11 @@ impl MotionQuality {
         MotionQuality {
             // Of a phone's screen, a scrolled page costs 5-15 and detailed video 20 and
             // more; `ultrafast` takes twice that.
-            cheap: if preset == "ultrafast" { 40.0 } else { 20.0 },
+            cheap: match preset {
+                "ultrafast" => 40.0,
+                crate::encoder::LIGHT => 30.0,
+                _ => 20.0,
+            },
             ..Default::default()
         }
     }
@@ -1533,9 +1547,6 @@ fn encode_loop(
                     sent: now,
                     bytes: total,
                 });
-            }
-            if let Some((_, moved, step)) = job.moved.as_ref().filter(|m| m.0.client == c.id) {
-                c.send(Out::Text(moved.message(*step, frame_id)));
             }
             for m in &msgs {
                 c.send(Out::Bin(m.clone()));

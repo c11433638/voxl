@@ -99,6 +99,9 @@ To reproduce, see [`bench/`](bench/README.md).
 
 ## Usage
 
+On a small server that should show a browser and nothing else, one command sets everything up,
+without compiling: see [small servers](docs/small-servers.md#one-command) ([中文](docs/small-servers.md#一条命令装好)).
+
 Build (needs Rust, pkg-config, clang, x264, libyuv, libopus, libpulse and esbuild;
 `nix-shell` provides them all):
 
@@ -156,6 +159,7 @@ for smooth scrolling. voxl accepts selkies' command-line flags; other selkies fl
 | `--basic-auth-password`                                        | `VOXL_PASSWORD`, else made up      | the password                                                                                                      |
 | `--basic-auth-user`                                            | any                                | the user name a browser's sign-in has to give                                                                     |
 | `--framerate`                                                  | `60`                               | max frames per second on average; the first ones after a pause or a key press may come sooner                      |
+| `--small`                                                      | on with up to 2 cores or 2 GB      | for servers with little CPU: quicker encoding, fewer frames while busy ([more](docs/small-servers.md))            |
 | `--preset`                                                     | `superfast`; `ultrafast` if large  | x264 preset                                                                                                       |
 | `--encoder-threads`                                            | `min(4, ncpu/4)`                   | x264 sliced threads                                                                                               |
 | `--crf`                                                        | `24`                               | base quality                                                                                                      |
@@ -407,14 +411,6 @@ on-screen keyboard. On an iPhone's home screen, a swipe from the left edge goes 
 on the desktop.
 A tap in a text field brings the keyboard up (on Linux desktops), and holding its space bar
 moves the desktop's text cursor on iPhones.
-
-On computers, what the wheel or a trackpad scrolls moves at once (Linux desktops): until the
-next picture has come all the way, the page moves the last one along itself, with rows that
-scrolled out of view kept for scrolling back; ones that were never on show stay empty for that
-long. The server sees in the pictures what scrolls and how far, so the first turn in a new
-place still takes its time, and so does the first after a click. "滚动时先移动画面" in the
-settings turns this off.
-
 The toolbar's buttons are in the sheet of the round button that floats at the side.
 On computers the toolbar shows up under the mouse near the top right; drag it anywhere else if
 it covers something, and double-click its handle to put it back.

@@ -44,7 +44,7 @@ class Refused extends Error {}
 
 /** Waits, but not once there is a network again, the page is looked at again, or the
  * upload is cancelled. */
-const pause = (ms: number, signal?: AbortSignal) =>
+export const pause = (ms: number, signal?: AbortSignal) =>
 	new Promise<void>((done) => {
 		const seen = () => {
 			if (!document.hidden) end();

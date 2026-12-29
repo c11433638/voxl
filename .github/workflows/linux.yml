@@ -1,0 +1,102 @@
+name: Linux binaries
+
+# voxl for servers that shouldn't compile it: one file each for x86_64 and aarch64 that runs on
+# Ubuntu 22.04 and later and Debian 12 and later. They replace the ones in the release "linux",
+# where scripts/small-server.sh gets them.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'web/**'
+      - 'build.rs'
+      - 'Cargo.*'
+      - 'package-lock.json'
+      - 'scripts/portable.sh'
+      - '.github/workflows/linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-binaries
+
+jobs:
+  build:
+    name: Build (${{ matrix.runner }})
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/portable.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.runner }}
+          path: dist/*.gz
+          if-no-files-found: error
+
+  # The installer on fresh systems with systemd: does the page answer, does Chrome open?
+  try:
+    name: Try (${{ matrix.image }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12', 'debian:13']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ubuntu-latest
+          path: dist
+      - name: Start the system
+        run: |
+          printf '%s\n' "FROM ${{ matrix.image }}" \
+            'RUN apt-get update -qq && apt-get install -y -qq systemd systemd-sysv dbus >/dev/null' \
+            'STOPSIGNAL SIGRTMIN+3' 'CMD ["/sbin/init"]' | docker build -q -t box -
+          docker run -d --name box --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec -v "$PWD:/src:ro" box
+          sleep 5
+      - name: Install
+        run: docker exec -e VOXL_BINARY=/src/dist/voxl-linux-x86_64.gz box bash /src/scripts/small-server.sh --yes | sed 's/^密码.*//'
+      - name: Look
+        run: |
+          docker exec box bash -c 'exec 9<>/dev/tcp/127.0.0.1/6991; sleep 25; voxl-small status
+            journalctl -u voxl-small-browser -n 5 --no-pager -o cat
+            pgrep -u voxl-small -fc -- --type=renderer'
+      - name: Uninstall
+        run: |
+          docker exec box voxl-small uninstall --yes
+          docker exec box bash -c '! pgrep -x voxl && ! ls /etc/systemd/system/voxl*'
+
+  release:
+    name: Release
+    needs: [build, try]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Replace the files of the release "linux"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum *.gz > SHA256SUMS
+          cat SHA256SUMS
+          notes="Built from $GITHUB_SHA, for Ubuntu 22.04 and later and Debian 12 and later. Set up by scripts/small-server.sh; see docs/small-servers.md. They contain x264, so they are under the GPL (version 2 or later); this repository is their source."
+          if gh release view linux >/dev/null 2>&1; then
+            gh release upload linux ./* --clobber
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/linux" -f sha="$GITHUB_SHA" -F force=true --silent
+            gh release edit linux --notes "$notes"
+          else
+            gh release create linux ./* --target "$GITHUB_SHA" --prerelease --title "Linux binaries of main" --notes "$notes"
+          fi

@@ -119,7 +119,9 @@ pub fn router(state: AppState) -> Router {
     use crate::files;
     let file_routes = Router::new()
         .route("/files/list", get(files::list))
+        .route("/files/tree", axum::routing::post(files::tree))
         .route("/files/download", get(files::download))
+        .route("/files/download-state", get(crate::sending::state))
         .route(
             "/files/upload",
             axum::routing::put(files::upload)
@@ -446,7 +448,7 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
     if matches!(cmd, "b" | "k" | "t" | "s" | "sp") || t == "v,1" {
         *c.used.lock() = Instant::now();
     }
-    if matches!(cmd, "b" | "k" | "t" | "s" | "sp") {
+    if matches!(cmd, "b" | "k" | "t") {
         s.hub.touched.store(true, Ordering::Relaxed);
         s.hub.wake();
     }
@@ -591,11 +593,6 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
         },
         "s" => {
             if let (Some(dx), Some(dy)) = (num(&mut it), num(&mut it)) {
-                // Where the pointer is, from a viewer that scrolls its picture itself.
-                if let (Some(x), Some(y), Some(n)) = (num(&mut it), num(&mut it), num(&mut it)) {
-                    let mut turned = s.hub.turned.lock();
-                    *turned = Some(crate::scroll::Turned::next(*turned, c.id, n, (x, y), dy));
-                }
                 input(InputEvent::Scroll { dx, dy });
             }
         }
@@ -763,16 +760,20 @@ const F5: u32 = 0xffc2;
 async fn clip_download(
     State(s): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    use crate::files::err;
     use axum::http::StatusCode;
-    if !s.files.download {
-        return (StatusCode::FORBIDDEN, "downloads are disabled").into_response();
-    }
     let path = q.get("path").map(std::path::PathBuf::from);
-    match path.filter(|p| s.hub.clip_files.lock().contains(p)) {
-        Some(p) => crate::files::send(p).await,
-        None => (StatusCode::NOT_FOUND, "no longer on the clipboard").into_response(),
-    }
+    let response = if !s.files.download {
+        err(StatusCode::FORBIDDEN, "downloads are disabled")
+    } else {
+        match path.filter(|p| s.hub.clip_files.lock().contains(p)) {
+            Some(p) => crate::files::send(p, &headers).await,
+            None => err(StatusCode::NOT_FOUND, "no longer on the clipboard"),
+        }
+    };
+    s.files.downloads.follow(q.get("id"), response)
 }
 
 /// Puts uploaded files on the desktop's clipboard, so a paste there copies them.
@@ -857,6 +858,7 @@ mod tests {
                 default_dir: String::new(),
                 max_upload_bytes: 0,
                 chunked: Default::default(),
+                downloads: Default::default(),
             }),
             mic: Some(mic_tx),
             resize: true,

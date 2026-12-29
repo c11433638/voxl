@@ -32,6 +32,10 @@ Video:
   --crf                         base quality (default 24)
   --max-kbps, --min-kbps        adaptive bitrate ceiling and floor
                                 (default 30000, 2000)
+  --small                       for servers with little CPU or memory: quicker
+                                encoding, at most 24 frames per second, fewer
+                                while they take long (default: on with up to
+                                2 cores or 2 GB)
   --preset                      x264 preset (default superfast, or ultrafast
                                 on screens larger than 1280x1024)
   --encoder-threads             x264 sliced threads (default min(4, cores/4))
@@ -43,7 +47,7 @@ Video:
   --stripes                     encode the screen as N independent streams
                                 (experimental, default 1)
   --convert-threads, --coalesce-us
-                                tuning (default 4, 0)
+                                tuning (default min(4, cores), 0)
 ";
 
 #[cfg(not(any(target_os = "macos", windows)))]
