@@ -99,6 +99,9 @@ To reproduce, see [`bench/`](bench/README.md).
 
 ## Usage
 
+On a small server that should show a browser and nothing else, one command sets everything up,
+without compiling: see [small servers](docs/small-servers.md#one-command) ([中文](docs/small-servers.md#一条命令装好)).
+
 Build (needs Rust, pkg-config, clang, x264, libyuv, libopus, libpulse and esbuild;
 `nix-shell` provides them all):
 
@@ -156,6 +159,7 @@ for smooth scrolling. voxl accepts selkies' command-line flags; other selkies fl
 | `--basic-auth-password`                                        | `VOXL_PASSWORD`, else made up      | the password                                                                                                      |
 | `--basic-auth-user`                                            | any                                | the user name a browser's sign-in has to give                                                                     |
 | `--framerate`                                                  | `60`                               | max frames per second on average; the first ones after a pause or a key press may come sooner                      |
+| `--small`                                                      | on with up to 2 cores or 2 GB      | for servers with little CPU: quicker encoding, fewer frames while busy ([more](docs/small-servers.md))            |
 | `--preset`                                                     | `superfast`; `ultrafast` if large  | x264 preset                                                                                                       |
 | `--encoder-threads`                                            | `min(4, ncpu/4)`                   | x264 sliced threads                                                                                               |
 | `--crf`                                                        | `24`                               | base quality                                                                                                      |

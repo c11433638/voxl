@@ -35,6 +35,10 @@ fn main() {
 /// x264, libyuv, Opus and PulseAudio (with the pulseaudio feature) from pkg-config;
 /// returns x264's include paths.
 fn unix_libs(target: &str) -> Vec<std::path::PathBuf> {
+    println!("cargo:rerun-if-env-changed=VOXL_STATIC");
+    if std::env::var_os("VOXL_STATIC").is_some_and(|v| !v.is_empty()) {
+        return static_libs();
+    }
     let x264 = pkg_config::probe_library("x264").expect("x264");
     // macOS captures NV12 (no libyuv) and gets audio from ScreenCaptureKit (no PulseAudio).
     let libs: &[&str] = if target == "macos" {
@@ -67,6 +71,24 @@ fn unix_libs(target: &str) -> Vec<std::path::PathBuf> {
     }
     let rpath = std::env::join_paths(&dirs).expect("library dirs");
     println!("cargo:rpath={}", rpath.to_string_lossy());
+    x264.include_paths
+}
+
+/// VOXL_STATIC=1 (see scripts/portable.sh): x264, libyuv and Opus become part of voxl, as
+/// distributions disagree about their versions. libpulse, which doesn't change, stays shared.
+fn static_libs() -> Vec<std::path::PathBuf> {
+    let x264 = pkg_config::Config::new()
+        .cargo_metadata(false)
+        .probe("x264")
+        .expect("x264");
+    let dir = pkg_config::get_variable("x264", "libdir").expect("x264's libdir");
+    println!("cargo:rustc-link-search=native={dir}");
+    for lib in ["static=x264", "static=yuv", "static=opus", "stdc++", "m"] {
+        println!("cargo:rustc-link-lib={lib}");
+    }
+    if std::env::var_os("CARGO_FEATURE_PULSEAUDIO").is_some() {
+        pkg_config::probe_library("libpulse-simple").expect("libpulse-simple");
+    }
     x264.include_paths
 }
 

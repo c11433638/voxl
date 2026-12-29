@@ -27,6 +27,12 @@ pub fn preset(width: u32, height: u32) -> &'static str {
     }
 }
 
+/// The preset of the small mode, for screens of any size: `ultrafast` with adaptive
+/// quantization and deblocking, which cost next to nothing. Measured on scrolled text and a
+/// film at 1280x720: a quarter to a third less time than `superfast` for a fifth more bits,
+/// and a fifth to a third fewer bits than plain `ultrafast`.
+pub const LIGHT: &str = "light";
+
 #[derive(Clone)]
 pub struct EncoderConfig {
     pub width: u32,
@@ -62,10 +68,16 @@ impl Encoder {
     pub fn new(cfg: &EncoderConfig) -> Result<Self, String> {
         unsafe {
             let mut param: ffi::x264_param_t = std::mem::zeroed();
-            let preset = CString::new(cfg.preset.as_str()).unwrap();
+            let light = cfg.preset == LIGHT;
+            let name = if light { "ultrafast" } else { &cfg.preset };
+            let preset = CString::new(name).unwrap();
             let tune = c"zerolatency";
             if ffi::x264_param_default_preset(&mut param, preset.as_ptr(), tune.as_ptr()) < 0 {
                 return Err(format!("bad x264 preset {}", cfg.preset));
+            }
+            if light {
+                param.rc.i_aq_mode = ffi::X264_AQ_VARIANCE as i32;
+                param.b_deblocking_filter = 1;
             }
             param.i_width = cfg.width as i32;
             param.i_height = cfg.height as i32;

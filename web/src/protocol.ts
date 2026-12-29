@@ -67,11 +67,15 @@ export interface TuningValues {
 	minKbps: number;
 	threads: number;
 	audioKbps: number;
+	/** 1: the mode for servers with little CPU. */
+	small: number;
 }
 export interface Tuning {
 	now: TuningValues;
 	/** What the server was started with. */
 	defaults: TuningValues;
+	/** 1 if the server has little CPU or memory, so that `small` is on unless changed. */
+	smallHere: number;
 	maxThreads: number;
 }
 

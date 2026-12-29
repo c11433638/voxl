@@ -20,7 +20,13 @@ pub struct Values {
     pub min_kbps: u32,
     pub threads: u32,
     pub audio_kbps: u32,
+    /// The small mode, 1 or 0: for servers with little CPU (small.rs). Coarser and quicker
+    /// encoding, fewer pictures, and fewer still when they take long.
+    pub small: u32,
 }
+
+/// Pictures a second in the small mode, at most, unless a viewer wants others.
+const SMALL_FPS: u32 = 24;
 
 /// The settings a viewer changed; the rest keep their defaults.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -40,6 +46,8 @@ pub struct Changes {
     threads: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_kbps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    small: Option<u32>,
 }
 
 pub struct Tuning {
@@ -63,6 +71,7 @@ impl Tuning {
                 min_kbps: cfg.min_kbps,
                 threads: cfg.threads,
                 audio_kbps: audio_bitrate.max(0) as u32 / 1000,
+                small: cfg.small as u32,
             },
             max_threads,
             dir.map(|d| d.join("voxl/settings.json")),
@@ -83,10 +92,22 @@ impl Tuning {
         }
     }
 
+    /// What holds without changes, in the small mode or not.
+    fn defaults(&self, small: u32) -> Values {
+        let mut d = self.defaults;
+        if small == 1 {
+            d.fps = d.fps.min(SMALL_FPS);
+            d.threads = 1;
+        }
+        d
+    }
+
     /// The settings in force. Values from viewers and the file are kept within what the
     /// encoder takes; the command line's are used as they are.
     pub fn values(&self) -> Values {
-        let (d, c) = (self.defaults, self.changes.lock().clone());
+        let c = self.changes.lock().clone();
+        let small = c.small.map_or(self.defaults.small, |v| v.min(1));
+        let d = self.defaults(small);
         let pick = |v: Option<u32>, default: u32, min: u32, max: u32| {
             v.map_or(default, |v| v.clamp(min, max.max(min)))
         };
@@ -99,6 +120,7 @@ impl Tuning {
             min_kbps: pick(c.min_kbps, d.min_kbps, 100, 100_000).min(max_kbps),
             threads: pick(c.threads, d.threads, 1, self.max_threads),
             audio_kbps: pick(c.audio_kbps, d.audio_kbps, 16, 320),
+            small,
         }
     }
 
@@ -118,7 +140,8 @@ impl Tuning {
                     let merge = |new: Option<u32>, old: Option<u32>, default: u32| {
                         new.or(old).filter(|&v| v != default)
                     };
-                    let d = self.defaults;
+                    let small = merge(n.small, c.small, self.defaults.small);
+                    let d = self.defaults(small.unwrap_or(self.defaults.small));
                     Changes {
                         fps: merge(n.fps, c.fps, d.fps),
                         crf: merge(n.crf, c.crf, d.crf),
@@ -127,6 +150,7 @@ impl Tuning {
                         min_kbps: merge(n.min_kbps, c.min_kbps, d.min_kbps),
                         threads: merge(n.threads, c.threads, d.threads),
                         audio_kbps: merge(n.audio_kbps, c.audio_kbps, d.audio_kbps),
+                        small,
                     }
                 }
             };
@@ -163,6 +187,7 @@ impl Tuning {
             max_kbps: v.max_kbps,
             min_kbps: v.min_kbps,
             threads: v.threads,
+            small: v.small == 1,
             ..cfg.clone()
         }
     }
@@ -171,7 +196,8 @@ impl Tuning {
     pub fn describe(&self) -> serde_json::Value {
         serde_json::json!({
             "now": self.values(),
-            "defaults": self.defaults,
+            "defaults": self.defaults(self.values().small),
+            "smallHere": self.defaults.small,
             "maxThreads": self.max_threads,
         })
     }
@@ -189,6 +215,7 @@ mod tests {
         min_kbps: 1500,
         threads: 2,
         audio_kbps: 128,
+        small: 0,
     };
 
     #[test]
@@ -213,6 +240,14 @@ mod tests {
         };
         let v = Tuning::open(other, 4, file.clone()).values();
         assert_eq!((v.fps, v.crf), (60, 20));
+        // The small mode has defaults of its own, which a viewer's wishes outrank.
+        assert!(t.change(r#"{"small":1}"#));
+        let v = t.values();
+        assert_eq!((v.small, v.fps, v.threads), (1, 60, 4));
+        assert!(t.change("null") && t.change(r#"{"small":1}"#));
+        let v = t.values();
+        assert_eq!((v.small, v.fps, v.threads), (1, 24, 1));
+        assert!(t.change(r#"{"fps":60}"#));
         assert!(t.change("null"));
         assert_eq!(Tuning::open(DEFAULTS, 4, file).values(), DEFAULTS);
         let _ = std::fs::remove_dir_all(dir);

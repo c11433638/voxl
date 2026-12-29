@@ -1,5 +1,4 @@
 // Short messages over the desktop, and the list of files copied there.
-import { fileUrl } from './transfer';
 
 let box: HTMLElement | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -43,14 +42,23 @@ export function progressNotice(cancel: () => void) {
 }
 
 /** Browsers can't put files on the local clipboard, so offer downloads instead. */
-export function offerFiles(files: { path: string; dir: boolean }[]) {
-	const list = files.map((f) => {
-		const a = document.createElement('a');
+export function offerFiles(
+	files: { path: string; dir: boolean }[],
+	download: (path: string, dir: boolean) => void
+) {
+	const list: HTMLElement[] = files.map((f) => {
+		const b = document.createElement('button');
 		const name = f.path.split('/').pop() || f.path;
-		a.href = fileUrl('clip-download', { path: f.path });
-		a.download = '';
-		a.textContent = f.dir ? `下载文件夹 ${name}(zip)` : `下载 ${name}`;
-		return a;
+		b.type = 'button';
+		b.className = 'notice-link';
+		b.textContent = f.dir ? `下载文件夹 ${name}(zip)` : `下载 ${name}`;
+		b.addEventListener('click', () => {
+			// Out of the way of the download's progress.
+			b.remove();
+			if (!list.some((other) => other.isConnected)) hideNotice();
+			download(f.path, f.dir);
+		});
+		return b;
 	});
 	show(0).prepend(...list);
 }

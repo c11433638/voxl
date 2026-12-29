@@ -238,7 +238,7 @@ function main() {
 				clipboard.onRemoteHtml(m.d, m.text);
 				break;
 			case 'clipFiles':
-				offerFiles(m.d);
+				offerFiles(m.d, files.downloadCopied);
 				break;
 			case 'clipImage':
 				clipboard.onRemoteImage(m.buf);

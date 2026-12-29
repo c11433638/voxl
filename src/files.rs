@@ -5,7 +5,7 @@
 
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use std::collections::HashMap;
@@ -27,6 +27,7 @@ pub struct Files {
     #[cfg(target_os = "linux")]
     pub drops: crate::file_drop::Batches,
     pub chunked: Chunked,
+    pub downloads: crate::sending::Downloads,
 }
 
 /// Uploads sent in pieces, by the id the page made up for each. Proxies limit how big a
@@ -153,10 +154,15 @@ pub const UPLOAD_HEADER: &str = "x-voxl-upload";
 
 type Q = Query<HashMap<String, String>>;
 
+/// What an error response says, for sending.rs.
+#[derive(Clone)]
+pub(crate) struct Refusal(pub String);
+
 pub(crate) fn err(code: StatusCode, msg: &str) -> Response {
     (
         code,
         [(header::CONTENT_TYPE, "application/json")],
+        axum::Extension(Refusal(msg.into())),
         serde_json::json!({ "error": msg }).to_string(),
     )
         .into_response()
@@ -195,79 +201,138 @@ impl Files {
     }
 }
 
+/// Folders with more in them are cut short.
+const MOST_ENTRIES: usize = 5000;
+
+impl Files {
+    /// What is in a folder, and where that is. Hidden files are left out.
+    async fn entries(&self, rel: &str) -> Result<(PathBuf, Vec<serde_json::Value>), Response> {
+        let dir = self.resolve(rel, rel != self.default_dir)?;
+        let mut entries = Vec::new();
+        let mut rd = match tokio::fs::read_dir(&dir).await {
+            Ok(rd) => rd,
+            // The default upload folder may not exist until something is uploaded.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && rel == self.default_dir => {
+                return Ok((dir, entries))
+            }
+            Err(_) => return Err(err(StatusCode::NOT_FOUND, "not a folder")),
+        };
+        while let Ok(Some(e)) = rd.next_entry().await {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            // Follow symlinks for type and size, as a file manager would, but
+            // hide links that lead outside the shared folder.
+            let Ok(md) = tokio::fs::metadata(e.path()).await else {
+                continue;
+            };
+            if e.file_type().await.is_ok_and(|t| t.is_symlink())
+                && !tokio::fs::canonicalize(e.path())
+                    .await
+                    .is_ok_and(|c| c.starts_with(&self.root))
+            {
+                continue;
+            }
+            if !md.is_dir() && !md.is_file() {
+                continue;
+            }
+            let mtime = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            entries.push(serde_json::json!({ "name": name, "dir": md.is_dir(), "size": md.len(), "mtime": mtime }));
+            if entries.len() >= MOST_ENTRIES {
+                break;
+            }
+        }
+        Ok((dir, entries))
+    }
+}
+
+fn fresh_json(body: serde_json::Value) -> Response {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        json(body.to_string()),
+    )
+        .into_response()
+}
+
 pub async fn list(State(f): State<Arc<Files>>, Query(q): Q) -> Response {
     if !f.download && !f.upload {
         return err(StatusCode::FORBIDDEN, "file transfer is disabled");
     }
     let rel = q.get("path").map(String::as_str).unwrap_or("");
-    let dir = match f.resolve(rel, rel != f.default_dir) {
-        Ok(d) => d,
-        Err(e) => return e,
-    };
-    let mut entries = Vec::new();
-    match tokio::fs::read_dir(&dir).await {
-        Ok(mut rd) => {
-            while let Ok(Some(e)) = rd.next_entry().await {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') {
-                    continue;
-                }
-                // Follow symlinks for type and size, as a file manager would, but
-                // hide links that lead outside the shared folder.
-                let Ok(md) = tokio::fs::metadata(e.path()).await else {
-                    continue;
-                };
-                if e.file_type().await.is_ok_and(|t| t.is_symlink())
-                    && !tokio::fs::canonicalize(e.path())
-                        .await
-                        .is_ok_and(|c| c.starts_with(&f.root))
-                {
-                    continue;
-                }
-                if !md.is_dir() && !md.is_file() {
-                    continue;
-                }
-                let mtime = md
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                entries.push(serde_json::json!({ "name": name, "dir": md.is_dir(), "size": md.len(), "mtime": mtime }));
-                if entries.len() >= 5000 {
-                    break;
-                }
-            }
+    match f.entries(rel).await {
+        Ok((dir, entries)) => fresh_json(serde_json::json!({
+            "path": f.rel(&dir).trim_start_matches('/'), "entries": entries
+        })),
+        Err(e) => e,
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct TreeRequest {
+    /// The folders shown open, by their paths; "" is the shared folder itself.
+    open: Vec<String>,
+    /// The `key` of the reply the page has.
+    #[serde(default)]
+    have: String,
+}
+
+/// `POST /files/tree`: what is in several folders at once, `{key, folders: {path: entries}}`,
+/// or only the key if the page has that already: it asks every few seconds. Folders that
+/// are gone are left out.
+pub async fn tree(State(f): State<Arc<Files>>, axum::Json(r): axum::Json<TreeRequest>) -> Response {
+    if !f.download && !f.upload {
+        return err(StatusCode::FORBIDDEN, "file transfer is disabled");
+    }
+    let mut folders = serde_json::Map::new();
+    let mut total = 0;
+    for rel in r.open.iter().take(500) {
+        // Enough for any screen; what doesn't fit shows as closed.
+        if total > 4 * MOST_ENTRIES {
+            break;
         }
-        // The default upload folder may not exist until something is uploaded.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && rel == f.default_dir => {}
-        Err(_) => return err(StatusCode::NOT_FOUND, "not a folder"),
+        match f.entries(rel).await {
+            Ok((_, entries)) => {
+                total += entries.len();
+                folders.insert(rel.clone(), entries.into());
+            }
+            Err(e) if rel.is_empty() => return e,
+            Err(_) => {}
+        }
     }
-    let body =
-        serde_json::json!({ "path": f.rel(&dir).trim_start_matches('/'), "entries": entries });
-    (
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        body.to_string(),
-    )
-        .into_response()
-}
-
-pub async fn download(State(f): State<Arc<Files>>, Query(q): Q) -> Response {
-    if !f.download {
-        return err(StatusCode::FORBIDDEN, "downloads are disabled");
-    }
-    let path = match f.resolve(q.get("path").map(String::as_str).unwrap_or(""), true) {
-        Ok(p) => p,
-        Err(e) => return e,
+    let folders = serde_json::Value::from(folders);
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        folders.to_string().hash(&mut h);
+        format!("{:016x}", h.finish())
     };
-    send(path).await
+    if key == r.have {
+        return fresh_json(serde_json::json!({ "key": key }));
+    }
+    fresh_json(serde_json::json!({ "key": key, "folders": folders }))
 }
 
-/// A file, or a folder as a zip, as a download.
-pub async fn send(path: PathBuf) -> Response {
+pub async fn download(State(f): State<Arc<Files>>, Query(q): Q, headers: HeaderMap) -> Response {
+    let response = if !f.download {
+        err(StatusCode::FORBIDDEN, "downloads are disabled")
+    } else {
+        match f.resolve(q.get("path").map(String::as_str).unwrap_or(""), true) {
+            Ok(p) => send(p, &headers).await,
+            Err(e) => e,
+        }
+    };
+    f.downloads.follow(q.get("id"), response)
+}
+
+/// A file, or a folder as a zip, as a download. A file can be had from some byte on, to go
+/// on with a download that was interrupted.
+pub async fn send(path: PathBuf, asked: &HeaderMap) -> Response {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -275,7 +340,7 @@ pub async fn send(path: PathBuf) -> Response {
     if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
         return zip_folder(path, name);
     }
-    let Ok(file) = tokio::fs::File::open(&path).await else {
+    let Ok(mut file) = tokio::fs::File::open(&path).await else {
         return err(StatusCode::NOT_FOUND, "not found");
     };
     let Ok(md) = file.metadata().await else {
@@ -283,6 +348,17 @@ pub async fn send(path: PathBuf) -> Response {
     };
     if !md.is_file() {
         return err(StatusCode::BAD_REQUEST, "not a file");
+    }
+    let changed = md.modified().ok();
+    let changed = changed.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+    let tag = format!(
+        "\"{:x}-{:x}\"",
+        md.len(),
+        changed.unwrap_or_default().as_nanos()
+    );
+    let from = resume_at(asked, &tag, md.len());
+    if from > 0 && file.seek(std::io::SeekFrom::Start(from)).await.is_err() {
+        return err(StatusCode::NOT_FOUND, "not found");
     }
     let stream = futures_util::stream::unfold(Some(file), |file| async move {
         let mut file = file?;
@@ -294,8 +370,31 @@ pub async fn send(path: PathBuf) -> Response {
         }
     });
     let mut h = attachment(&name, "application/octet-stream");
-    h.insert(header::CONTENT_LENGTH, md.len().into());
-    (h, Body::from_stream(stream)).into_response()
+    h.insert(header::CONTENT_LENGTH, (md.len() - from).into());
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Ok(v) = tag.parse() {
+        h.insert(header::ETAG, v);
+    }
+    let mut status = StatusCode::OK;
+    if from > 0 {
+        let range = format!("bytes {from}-{}/{}", md.len() - 1, md.len());
+        h.insert(header::CONTENT_RANGE, range.parse().unwrap());
+        status = StatusCode::PARTIAL_CONTENT;
+    }
+    (status, h, Body::from_stream(stream)).into_response()
+}
+
+/// Where to go on with a file: `Range: bytes=N-`, if `If-Range` says that the first part is
+/// of the same file. Anything else gets all of it, which is always allowed.
+fn resume_at(asked: &HeaderMap, tag: &str, len: u64) -> u64 {
+    let text = |h| asked.get(h).and_then(|v: &HeaderValue| v.to_str().ok());
+    let from = text(header::RANGE)
+        .and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok())
+        .filter(|&from| from < len);
+    match from {
+        Some(from) if text(header::IF_RANGE) == Some(tag) => from,
+        _ => 0,
+    }
 }
 
 /// Headers for a download saved as `name`.
@@ -935,6 +1034,70 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tree_shows_open_folders_and_nothing_outside() {
+        let root = std::env::temp_dir().join(format!("voxl-tree-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/x.txt"), "x").unwrap();
+        std::fs::write(root.join(".hidden"), "x").unwrap();
+        std::os::unix::fs::symlink("/etc", root.join("etc")).unwrap();
+        let files = Arc::new(Files {
+            root: root.canonicalize().unwrap(),
+            upload: false,
+            download: true,
+            default_dir: String::new(),
+            max_upload_bytes: 0,
+            #[cfg(target_os = "linux")]
+            drops: Default::default(),
+            chunked: Default::default(),
+            downloads: Default::default(),
+        });
+        let ask = |open: &[&str], have: &str| {
+            let r = TreeRequest {
+                open: open.iter().map(|s| s.to_string()).collect(),
+                have: have.into(),
+            };
+            let files = files.clone();
+            async move {
+                let r = tree(State(files), axum::Json(r)).await;
+                let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&b).unwrap()
+            }
+        };
+        let open = ["", "a/b", "gone", "etc", "../etc"];
+        let all = ask(&open, "").await;
+        let folders = all["folders"].as_object().unwrap();
+        assert_eq!(folders.keys().collect::<Vec<_>>(), ["", "a/b"]);
+        assert_eq!(folders[""].as_array().unwrap().len(), 1);
+        assert_eq!(folders["a/b"][0]["name"], "x.txt");
+        let key = all["key"].as_str().unwrap();
+        assert!(ask(&open, key).await.get("folders").is_none());
+
+        // Going on with a file, but not if it is another one by now.
+        let part = |range: &'static str, tag: HeaderValue| {
+            let q = HashMap::from([("path".to_string(), "a/b/x.txt".to_string())]);
+            let mut h = HeaderMap::new();
+            h.insert(header::RANGE, HeaderValue::from_static(range));
+            h.insert(header::IF_RANGE, tag);
+            download(State(files.clone()), Query(q), h)
+        };
+        std::fs::write(root.join("a/b/x.txt"), "0123456789").unwrap();
+        let whole = part("bytes=4-", HeaderValue::from_static("other")).await;
+        assert_eq!(whole.status(), StatusCode::OK);
+        let tag = whole.headers()[header::ETAG].clone();
+        let rest = part("bytes=4-", tag.clone()).await;
+        assert_eq!(rest.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(rest.headers()[header::CONTENT_RANGE], "bytes 4-9/10");
+        let b = axum::body::to_bytes(rest.into_body(), 99).await.unwrap();
+        assert_eq!(b, "456789");
+        assert_eq!(part("bytes=10-", tag).await.status(), StatusCode::OK);
+
+        std::fs::write(root.join("new.txt"), "x").unwrap();
+        assert!(ask(&open, key).await.get("folders").is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn old_pastes_are_removed_and_nothing_else() {

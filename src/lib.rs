@@ -53,9 +53,11 @@ mod raise;
 mod record;
 #[cfg(target_os = "linux")]
 mod screen;
+mod sending;
 mod server;
 #[cfg(target_os = "linux")]
 mod shortcuts;
+mod small;
 mod tls;
 mod tuning;
 mod video;
@@ -133,6 +135,7 @@ pub fn run(args: impl IntoIterator<Item = String>) {
             std::process::abort();
         }));
     }
+    small::frugal_memory();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -191,7 +194,7 @@ async fn serve(a: HashMap<String, String>) {
         convert_threads: a
             .get("convert-threads")
             .and_then(|v| v.parse().ok())
-            .unwrap_or(4),
+            .unwrap_or(ncpu.min(4) as usize),
         crf: range_max(a.get("crf"), 24.0) as f32,
         // Selkies' --video-bitrate becomes the ceiling for adaptive bitrate.
         max_kbps: range_max(a.get("max-kbps").or(a.get("video-bitrate")), 30000.0) as u32,
@@ -204,6 +207,7 @@ async fn serve(a: HashMap<String, String>) {
         // threads cost ~3x the CPU on desktop content, so this saves 20-55% CPU, but
         // small updates encode a few ms slower on one thread.
         adaptive_threads: truthy(a.get("adaptive-threads"), false),
+        small: truthy(a.get("small"), small::machine(ncpu)),
         coalesce: std::time::Duration::from_micros(range_max(a.get("coalesce-us"), 0.0) as u64),
     };
     let clip = a
@@ -325,6 +329,7 @@ async fn serve(a: HashMap<String, String>) {
         #[cfg(target_os = "linux")]
         drops: Default::default(),
         chunked: Default::default(),
+        downloads: Default::default(),
         root,
         // Uploading writes to the desktop, so a read-only viewer does not get it.
         upload: !read_only && transfers.split(',').any(|t| t.trim() == "upload"),

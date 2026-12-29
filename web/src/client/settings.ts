@@ -58,6 +58,15 @@ const TUNING: [
 		[3000, 1500, 800, 300].map((v) => [v, mbps(v)]),
 		mbps,
 	],
+	[
+		'small',
+		'小机器模式(省 CPU)',
+		[
+			[0, '关'],
+			[1, '开'],
+		],
+		String,
+	],
 	['threads', '编码线程', [], String],
 	[
 		'audioKbps',
@@ -272,10 +281,9 @@ export function setupSettings(
 				for (const v of [t.now[key], t.defaults[key]])
 					if (!values.has(v)) values.set(v, text(v));
 				const select = document.createElement('select');
+				const usual = key === 'small' ? t.smallHere : t.defaults[key];
 				for (const [v, name] of values)
-					select.add(
-						new Option(v === t.defaults[key] ? `${name}(默认)` : name, `${v}`)
-					);
+					select.add(new Option(v === usual ? `${name}(默认)` : name, `${v}`));
 				select.value = `${t.now[key]}`;
 				select.addEventListener('change', () =>
 					app.send(cmd.tune({ [key]: Number(select.value) }))
