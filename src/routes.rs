@@ -191,7 +191,7 @@ impl Routes {
     }
 
     /// What this voxl answers to a page that measures with one of its passes.
-    fn proof(&self, pass: &str, now: u64) -> Option<String> {
+    pub(crate) fn proof(&self, pass: &str, now: u64) -> Option<String> {
         let (signed, tag) = pass.rsplit_once('.')?;
         let expires: u64 = signed.split_once('.')?.0.parse().ok()?;
         let good = expires > now && same(tag, &self.sign(&format!("pass\0{signed}")));

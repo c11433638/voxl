@@ -9,6 +9,15 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 pub enum Out {
+    Link(Box<crate::transport::Link>),
+    Repair {
+        id: u32,
+        tcp: bool,
+        requested: Instant,
+    },
+    Recover(u32),
+    InputMark(u32),
+    Tcp(&'static str),
     Bin(Bytes),
     Text(String),
 }
@@ -92,6 +101,8 @@ pub struct DelayEst {
     pub base_ms: f64,
     pub base_at: Instant,
     pub queue_ms: f64,
+    pub ack_total_ms: f64,
+    pub ack_count: u32,
 }
 
 pub struct RateEst {
@@ -238,6 +249,8 @@ impl Client {
                 e.base_ms = ms;
                 e.base_at = Instant::now();
             }
+            e.ack_total_ms += ms;
+            e.ack_count += 1;
             let qd = ms - e.base_ms;
             e.queue_ms = e.queue_ms * 0.7 + qd * 0.3;
         }
@@ -509,6 +522,8 @@ impl Hub {
                 base_ms: f64::MAX,
                 base_at: Instant::now(),
                 queue_ms: 0.0,
+                ack_total_ms: 0.0,
+                ack_count: 0,
             }),
             page: Default::default(),
             main: AtomicBool::new(false),
@@ -540,18 +555,32 @@ impl Hub {
     /// used last does, for as long as it is there.
     pub fn listener(&self) -> Option<u64> {
         let clients = self.clients.lock();
-        let rank = |c: &Arc<Client>| {
-            let other = |p: &&Arc<Client>| p.id != c.id && p.page.get() == c.page.get();
-            let page = c.page.get().and_then(|_| clients.iter().find(other));
-            let page = page.unwrap_or(c);
-            let there = page.heard.lock().elapsed() < SILENT;
-            let used = *page.used.lock();
-            (there, used, c.id)
-        };
-        let sound = clients
+        clients
             .iter()
-            .filter(|c| c.audio.load(Ordering::Relaxed) && !c.waits.load(Ordering::Relaxed));
-        sound.max_by_key(|c| rank(c)).map(|c| c.id)
+            .filter_map(|c| {
+                if !c.audio.load(Ordering::Relaxed) {
+                    return None;
+                }
+                // Audio may reconnect after a handover. Consult the current main socket
+                // every time, including when the previous main is still closing.
+                let page = match c.page.get() {
+                    Some(name) => clients
+                        .iter()
+                        .rev()
+                        .find(|p| p.main.load(Ordering::Relaxed) && p.page.get() == Some(name))?,
+                    None => c,
+                };
+                if page.waits.load(Ordering::Relaxed)
+                    || (c.main.load(Ordering::Relaxed) && c.id != page.id)
+                {
+                    return None;
+                }
+                let there = page.heard.lock().elapsed() < SILENT;
+                let used = *page.used.lock();
+                Some((there, used, c.id))
+            })
+            .max()
+            .map(|(_, _, id)| id)
     }
 
     /// The page's earlier connection, should it still be here, is dead: nothing waits for it.
@@ -783,9 +812,31 @@ mod tests {
         [false, true].map(|sound| {
             let c = hub.add_client(mpsc::unbounded_channel().0);
             c.page.set(name.into()).unwrap();
+            c.main.store(!sound, Ordering::Relaxed);
             c.audio.store(sound, Ordering::Relaxed);
             c
         })
+    }
+
+    #[test]
+    fn late_sound_follows_its_main_socket() {
+        let hub = Hub::new();
+        let [a, old] = page(&hub, "a");
+        let [b, other] = page(&hub, "b");
+        for c in [&a, &b] {
+            c.here.store(true, Ordering::Relaxed);
+        }
+        hub.take_turns(true);
+        hub.remove_client(old.id);
+        other.audio.store(false, Ordering::Relaxed);
+        let late = hub.add_client(mpsc::unbounded_channel().0);
+        late.page.set("a".into()).unwrap();
+        late.audio.store(true, Ordering::Relaxed);
+        assert_eq!(hub.listener(), None);
+        hub.take_turns(false);
+        assert_eq!(hub.listener(), Some(late.id));
+        hub.remove_client(a.id);
+        assert_eq!(hub.listener(), None);
     }
 
     #[test]

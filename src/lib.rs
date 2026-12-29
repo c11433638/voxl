@@ -60,6 +60,7 @@ mod server;
 mod shortcuts;
 mod small;
 mod tls;
+mod transport;
 mod tuning;
 mod video;
 mod wait;
@@ -123,7 +124,15 @@ pub fn run(args: impl IntoIterator<Item = String>) {
     if help::print_if_asked(&args) {
         return;
     }
-    let a = parse_args(args);
+    let mut a = parse_args(args);
+    for (name, env) in [
+        ("wt-bind", "VOXL_WT_BIND"),
+        ("wt-origins", "VOXL_WT_ORIGINS"),
+    ] {
+        if let Ok(value) = std::env::var(env) {
+            a.entry(name.into()).or_insert(value);
+        }
+    }
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
     // A panic on any thread ends the process, as in voxl's own release build (panic = "abort"),
@@ -415,6 +424,7 @@ async fn serve(a: HashMap<String, String>) {
     let phone = (phone_resize && resize_on).then(|| phone::Phone::new(phone_display));
     let routes = std::sync::Arc::new(routes::Routes::load(read_only));
     let state = server::AppState {
+        transport: transport::Broker::start(&a, routes.clone()).await,
         hub: hub.clone(),
         audio: audio_on,
         epoch: Instant::now(),

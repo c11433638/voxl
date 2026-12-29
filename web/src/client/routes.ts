@@ -115,6 +115,9 @@ export type Routes = ReturnType<typeof createRoutes>;
 
 export function createRoutes(post: (m: ToWorker) => void) {
 	const own = new URL('./', location.href).href;
+	// A diagnostic link can stay on its own origin without overwriting
+	// this device's saved routing preference or measurements.
+	const direct = new URLSearchParams(location.search).get('route') === 'direct';
 	const kept = load();
 	let { routes, passes, fixed, found } = kept;
 	let keep = true;
@@ -126,12 +129,21 @@ export function createRoutes(post: (m: ToWorker) => void) {
 	const reasons = new Map<string, string>();
 
 	const save = () => {
+		if (direct) return;
 		const k: Kept = { routes, passes: keep ? passes : null, fixed, found };
 		try {
 			localStorage.setItem(KEY, JSON.stringify(k));
 		} catch {}
 	};
-	const setup = (): RoutesSetup => ({ t: 'routes', routes, passes, fixed });
+	const setup = (): RoutesSetup =>
+		direct
+			? {
+					t: 'routes',
+					routes: [{ name: '当前地址', url: own }],
+					passes: null,
+					fixed: own,
+				}
+			: { t: 'routes', routes, passes, fixed };
 
 	const section = make('details');
 	section.id = 'routes';
@@ -147,6 +159,11 @@ export function createRoutes(post: (m: ToWorker) => void) {
 	const body = make('div', '', 'r-body');
 	body.append(picker, rows, buttons);
 	section.append(title, body);
+	if (direct) {
+		body.replaceChildren(
+			make('p', '此页面只连接当前地址。打开普通链接可恢复已保存的线路设置。')
+		);
+	}
 	section.addEventListener('toggle', () => {
 		if (section.open) measure();
 	});
@@ -179,9 +196,15 @@ export function createRoutes(post: (m: ToWorker) => void) {
 		if (m.rtt === null || m.score === null)
 			return (reasons.get(r.url) ?? '连不上') + here;
 		const rough = m.score - m.rtt > Math.max(30, m.rtt * 0.2) ? ' · 不稳' : '';
-		return `${Math.round(m.rtt)} ms${rough}${here}`;
+		const udp =
+			m.udp === undefined ? '' : ' · QUIC ' + Math.round(m.udp) + ' ms';
+		return `${Math.round(m.rtt)} ms${udp}${rough}${here}`;
 	}
 	function render() {
+		if (direct) {
+			title.textContent = '线路:当前地址（本页固定）';
+			return;
+		}
 		const list = all();
 		const at = list.find((r) => r.url === now);
 		const how = fixed ? (fixed === now ? '固定' : '固定的那条连不上') : '自动';
@@ -301,7 +324,7 @@ export function createRoutes(post: (m: ToWorker) => void) {
 		if (r?.ok) take(await r.json());
 	}
 	document.addEventListener('visibilitychange', () => {
-		if (!document.hidden && performance.now() - renewed > RENEW_MS)
+		if (!direct && !document.hidden && performance.now() - renewed > RENEW_MS)
 			void renew();
 	});
 
@@ -316,6 +339,7 @@ export function createRoutes(post: (m: ToWorker) => void) {
 		section,
 		/** For the worker, at the start. */
 		first(): RoutesSetup {
+			if (direct) return setup();
 			void renew();
 			return { ...setup(), found };
 		},

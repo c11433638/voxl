@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub transport: Option<Arc<crate::transport::Broker>>,
     pub hub: Arc<Hub>,
     #[cfg(target_os = "linux")]
     pub display: Option<String>,
@@ -232,12 +233,16 @@ async fn ws_handler(
     let sound = q.get("sound").is_some_and(|v| v == "1");
     let page = q.get("page").cloned();
     let from = from(&headers);
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_owned);
     ws.max_message_size(64 << 20)
         .on_upgrade(move |socket| async move {
             if sound {
                 handle_sound(socket, s, page).await;
             } else {
-                handle_socket(socket, s, page, from).await;
+                handle_socket(socket, s, page, from, origin).await;
             }
         })
 }
@@ -297,7 +302,55 @@ fn from(headers: &HeaderMap) -> String {
     format!("{} at {host}", kind.unwrap_or(&"other"))
 }
 
-async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>, from: String) {
+/// Absolute motion and microphone packets can arrive out of order. The
+/// last motion is also confirmed reliably before a click, using the same id.
+#[derive(Default)]
+struct InputSequence {
+    barrier: u32,
+    pointer: u32,
+    microphone: u32,
+}
+impl InputSequence {
+    fn receive(&mut self, s: &AppState, client: &Client, d: &[u8]) {
+        if s.read_only || client.waits.load(Ordering::Relaxed) || d.len() <= 5 {
+            return;
+        }
+        let n = u32::from_be_bytes(d[1..5].try_into().unwrap());
+        match d[0] {
+            6 if d.len() == 17 && n > self.pointer => {
+                // A motion sent after a button event can arrive before it.
+                // Ignore such previews until TCP has passed that event.
+                if d[13..] != self.barrier.to_be_bytes() {
+                    return;
+                }
+                self.pointer = n;
+                let x = i32::from_be_bytes(d[5..9].try_into().unwrap());
+                let y = i32::from_be_bytes(d[9..13].try_into().unwrap());
+                send_input(&s.hub, client, InputEvent::Move { x, y });
+            }
+            0x12 | 0x13 if n > self.microphone => {
+                self.microphone = n;
+                if let Some(tx) = &s.mic {
+                    let data = Bytes::copy_from_slice(&d[5..]);
+                    let _ = tx.send(if d[0] == 0x12 {
+                        crate::mic::MicMsg::Opus(client.id, data)
+                    } else {
+                        crate::mic::MicMsg::Pcm(client.id, data)
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn handle_socket(
+    socket: WebSocket,
+    s: AppState,
+    page: Option<String>,
+    from: String,
+    origin: Option<String>,
+) {
     use futures_util::{SinkExt, StreamExt};
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
@@ -329,14 +382,116 @@ async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>, fro
     if let Some(c) = s.hub.cursor.lock().clone() {
         client.send(Out::Bin(c));
     }
+    let (mut offers, mut links) = mpsc::channel(1);
+    if let (Some(broker), Some(origin)) = (&s.transport, origin.as_deref()) {
+        client.send(Out::Text(broker.offer(origin, offers.clone())));
+    }
+    let writer_client = client.clone();
+    let hub = s.hub.clone();
     let writer = tokio::spawn(async move {
+        let mut link: Option<Box<crate::transport::Link>> = None;
         let dbg = std::env::var("VOXL_DEBUG_MARKER").is_ok();
         while let Some(m) = rx.recv().await {
             let t = Instant::now();
             let big = matches!(&m, Out::Bin(b) if b.len() > 2000);
-            let msg = match m {
-                Out::Bin(b) => Message::Binary(b),
-                Out::Text(t) => Message::Text(t.into()),
+            // The writer is the ordering barrier between the two transports.
+            // Old TCP video precedes wtStart. On failure send fresh geometry
+            // before asking the encoder for a new reference picture.
+            let result = match m {
+                Out::Link(next) => {
+                    log::info!("client {} switched to QUIC media", writer_client.id);
+                    link = Some(next);
+                    Ok(Message::Text(r#"{"t":"wtStart"}"#.into()))
+                }
+                Out::Tcp(reason) => Err(reason),
+                // Ordered with video on either path. A later changed frame
+                // measures responsiveness without comparing two clocks.
+                Out::InputMark(id) => {
+                    if let Some(l) = link.as_mut() {
+                        match l.input_mark(id).await {
+                            Ok(()) => continue,
+                            Err(reason) => Err(reason),
+                        }
+                    } else {
+                        Ok(Message::Text(
+                            format!(r#"{{"t":"inputMark","id":{id}}}"#).into(),
+                        ))
+                    }
+                }
+                Out::Repair { id, .. } | Out::Recover(id) => {
+                    let Some(l) = link.as_mut() else { continue };
+                    if !l.can_reset(id) {
+                        continue;
+                    }
+                    let repair = if let Out::Repair { tcp, requested, .. } = m {
+                        let queued = requested.elapsed().as_millis();
+                        let result = l.repair(id, tcp).await;
+                        if queued >= 100 || result.is_err() {
+                            log::info!("client {} QUIC repair stripe={id} tcp={tcp} queued={queued}ms backlog={}", writer_client.id, rx.len());
+                        }
+                        result
+                    } else {
+                        Err("repair-timeout")
+                    };
+                    match repair {
+                        Ok(Some(packet)) => Ok(Message::Binary(packet)),
+                        Ok(None) => continue,
+                        Err(reason @ ("repair-expired" | "repair-timeout")) => {
+                            log::info!(
+                                "client {} QUIC recovery: {reason}, stripe={id}, rtt={}ms, reliable video for 8s",
+                                writer_client.id, l.conn.rtt().as_millis()
+                            );
+                            match l.reset(&hub.hello()).await {
+                                Ok(()) => {
+                                    writer_client.begin();
+                                    hub.wake();
+                                    continue;
+                                }
+                                Err(reason) => Err(reason),
+                            }
+                        }
+                        // A partial write cannot be resumed on this stream.
+                        Err(reason) => Err(reason),
+                    }
+                }
+                Out::Bin(b) if link.is_some() && matches!(b.first(), Some(1 | 2)) => {
+                    match link.as_mut().unwrap().media(b).await {
+                        Ok(()) => continue,
+                        Err(reason) => Err(reason),
+                    }
+                }
+                Out::Text(t) if link.is_some() && t.contains(r#""t":"hello""#) => {
+                    match link.as_mut().unwrap().hello(&t).await {
+                        Ok(()) => continue,
+                        Err(reason) => Err(reason),
+                    }
+                }
+                Out::Bin(b) => Ok(Message::Binary(b)),
+                Out::Text(t) => Ok(Message::Text(t.into())),
+            };
+            let msg = match result {
+                Ok(msg) => msg,
+                Err(reason) => {
+                    let Some(old) = link.take() else { continue };
+                    log::info!(
+                        "client {} returned to TCP media: {reason}, QUIC duration={}ms rtt={}ms",
+                        writer_client.id,
+                        old.elapsed_ms(),
+                        old.conn.rtt().as_millis()
+                    );
+                    drop(old);
+                    writer_client.audio.store(false, Ordering::Relaxed);
+                    if sink
+                        .send(Message::Text(r#"{"t":"wtEnd"}"#.into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    writer_client.begin();
+                    hub.wake();
+                    Message::Text(hub.hello().into())
+                }
             };
             if sink.send(msg).await.is_err() {
                 break;
@@ -359,25 +514,124 @@ async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>, fro
                 iv.tick().await;
                 let t = epoch.elapsed().as_micros() as u64;
                 let rtt = c.rtt_ms.load(Ordering::Relaxed);
+                let (total, samples) = {
+                    let mut d = c.delay.lock();
+                    (
+                        std::mem::take(&mut d.ack_total_ms),
+                        std::mem::take(&mut d.ack_count),
+                    )
+                };
+                let ack = (total / samples.max(1) as f64).round() as u64;
                 c.send(Out::Text(format!(
-                    "{{\"t\":\"ping\",\"s\":{t},\"rtt\":{rtt}}}"
+                    r#"{{"t":"ping","s":{t},"rtt":{rtt},"ack":{ack},"samples":{samples}}}"#
                 )));
             }
         })
     };
     let mut rtts: std::collections::VecDeque<u32> = Default::default();
+    let mut active: Option<wtransport::Connection> = None;
+    let mut input_seq = InputSequence::default();
+    let mut cancelled = false;
+    let mut offered = Instant::now();
     loop {
         let msg = tokio::select! {
+            Some(link)=links.recv(), if !cancelled && active.is_none()=>{
+                input_seq=InputSequence::default();
+                active=Some(link.conn.clone());
+                client.send(Out::Link(Box::new(link)));
+                continue;
+            }
+            datagram=async {active.as_ref().unwrap().receive_datagram().await}, if active.is_some()=>{
+                match datagram {
+                    Ok(d) if d.first()==Some(&5) && d.len()==5=>{
+                        let _=active.as_ref().unwrap().send_datagram(&d[..]);
+                    }
+                    Ok(d)=>input_seq.receive(&s,&client,&d),
+                    Err(error)=>{
+                        log::info!("client {} QUIC receive ended: {error}",client.id);
+                        active=None;
+                        cancelled=true;
+                        client.send(Out::Tcp("connection-ended"));
+                    }
+                }
+                continue;
+            }
             m = stream.next() => m,
             _ = client.replaced.notified() => None,
         };
         let Some(Ok(msg)) = msg else { break };
         *client.heard.lock() = Instant::now();
         match msg {
+            Message::Text(t)
+                if t == "wt,1"
+                    && active.is_none()
+                    && offered.elapsed() >= Duration::from_secs(15) =>
+            {
+                if let (Some(broker), Some(origin)) = (&s.transport, origin.as_deref()) {
+                    (offers, links) = mpsc::channel(1);
+                    offered = Instant::now();
+                    cancelled = false;
+                    client.send(Out::Text(broker.offer(origin, offers.clone())));
+                }
+            }
+            Message::Text(t) if t.starts_with("mark,") => {
+                if let Ok(id) = t[5..].parse() {
+                    client.send(Out::InputMark(id));
+                }
+            }
+            Message::Text(t) if t.starts_with("wtlog,") && t.len() <= 128 => {
+                if t[6..]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b",-=".contains(&b))
+                {
+                    log::info!("client {} QUIC browser: {}", client.id, &t[6..]);
+                }
+            }
+            Message::Text(t) if t.starts_with("recover,") && active.is_some() => {
+                if let Ok(id) = t[8..].parse() {
+                    client.send(Out::Recover(id));
+                }
+            }
+            Message::Text(t) if t == "wt,0" => {
+                cancelled = true;
+                links.close();
+                active = None;
+                client.send(Out::Tcp("browser-fallback"));
+            }
+            Message::Text(t)
+                if active.is_some() && (t.starts_with("nack,") || t.starts_with("nack-tcp,")) =>
+            {
+                if let Some((kind, Ok(id))) = t.split_once(',').map(|(k, v)| (k, v.parse())) {
+                    client.send(Out::Repair {
+                        id,
+                        tcp: kind == "nack-tcp",
+                        requested: Instant::now(),
+                    });
+                }
+            }
+            Message::Text(t) if t.starts_with("mf,") && !s.read_only => {
+                if let Some((n, command)) = t[3..].split_once(',') {
+                    if let Ok(n) = n.parse() {
+                        handle_text(&s, &client, command, &mut rtts);
+                        input_seq.barrier = n;
+                    }
+                }
+            }
+            Message::Text(t) if t.starts_with("mm,") && !s.read_only => {
+                let mut fields = t[3..].split(',');
+                if let (Some(n), Some(x), Some(y)) =
+                    (num::<u32>(&mut fields), num(&mut fields), num(&mut fields))
+                {
+                    if n > input_seq.pointer && !client.waits.load(Ordering::Relaxed) {
+                        input_seq.pointer = n;
+                        send_input(&s.hub, &client, InputEvent::Move { x, y });
+                    }
+                }
+            }
             Message::Text(t) => handle_text(&s, &client, t.as_str(), &mut rtts),
             // Every binary message from a viewer acts on the desktop (clipboard images,
             // microphone audio), so a read-only viewer's are all dropped.
-            Message::Binary(_) if s.read_only => {}
+            Message::Binary(_) if s.read_only || client.waits.load(Ordering::Relaxed) => {}
             // 0x11: clipboard image (PNG) pasted on the client.
             Message::Binary(b) if b.first() == Some(&0x11) && b.len() > 1 => {
                 send_input(
@@ -766,7 +1020,7 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
             let by: Vec<i32> = it.take(5).filter_map(|v| v.parse().ok()).collect();
             log::info!("client {}: its page was off by {by:?}, put back", c.id);
         }
-        "mi" => {
+        "mi" if rest != "1" || !c.waits.load(Ordering::Relaxed) => {
             if let Some(tx) = &s.mic {
                 let _ = tx.send(if rest == "1" {
                     crate::mic::MicMsg::Start(c.id)
@@ -919,6 +1173,7 @@ mod tests {
         *hub.input.lock() = Some(input_tx);
         let (mic_tx, mic_rx) = std::sync::mpsc::channel();
         let s = AppState {
+            transport: None,
             hub: hub.clone(),
             #[cfg(target_os = "linux")]
             display: None,
@@ -995,6 +1250,27 @@ mod tests {
         assert_eq!(input_rx.try_iter().count(), 0);
         let_go(&s.hub, &stays);
         assert_eq!(input_rx.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn datagram_input_follows_permissions_and_sequence_numbers() {
+        for read_only in [true, false] {
+            let (s, input, mic) = server(read_only);
+            let c = s.hub.add_client(mpsc::unbounded_channel().0);
+            let mut seq = InputSequence::default();
+            for waits in [true, false] {
+                c.waits.store(waits, Ordering::Relaxed);
+                seq.receive(&s, &c, &[6, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1]);
+                assert!(input.try_recv().is_err());
+                for n in [2, 1, 2] {
+                    seq.receive(&s, &c, &[6, 0, 0, 0, n, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0]);
+                    seq.receive(&s, &c, &[0x12, 0, 0, 0, n, 1]);
+                }
+                let count = usize::from(!read_only && !waits);
+                assert_eq!(input.try_iter().count(), count);
+                assert_eq!(mic.try_iter().count(), count);
+            }
+        }
     }
 
     #[test]

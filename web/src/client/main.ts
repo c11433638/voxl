@@ -45,7 +45,9 @@ const READ_ONLY_COMMANDS = new Set(['a', 'v', 'hi', 'au', 'so', 'kf', 'po']);
 
 function blocksInput(app: App, command: string): boolean {
 	return (
-		(app.readOnly || app.waits || !app.desk.w) &&
+		(app.readOnly ||
+			(app.waits && command !== cmd.mic(false)) ||
+			!app.desk.w) &&
 		!READ_ONLY_COMMANDS.has(command.split(',')[0])
 	);
 }
@@ -293,8 +295,9 @@ function main() {
 				if (params.has('stats')) {
 					statsEl.style.display = 'block';
 					statsEl.textContent =
+						`${m.transport} ${(m.transport === 'QUIC' ? m.udpRttMs : m.rttMs) || '–'} ms · FEC ${m.recovered} · NACK ${m.retries}\n` +
 						`${m.fps.toFixed(1)} fps  ${(m.kbps / 1000).toFixed(2)} Mbps\n` +
-						`decode ${m.decodeMs.toFixed(1)} ms  server ${m.pipeMs.toFixed(1)} ms\n${m.codec || ''} q=${m.queue}`;
+						`decode ${m.decodeMs.toFixed(1)} ms  server ${m.pipeMs.toFixed(1)} ms\n${m.codec || ''} q=${m.queue} net=${m.pending}\nACK ${m.ackMs || '–'} ms · input→frame ${m.inputMs || '–'} ms`;
 				}
 				break;
 			case 'log':
