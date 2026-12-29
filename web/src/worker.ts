@@ -5,6 +5,7 @@ import { Bin, cmd, parseVideoHeader, VIDEO_HEADER_BYTES } from './protocol';
 import type {
 	FromWorker,
 	PcmChunk,
+	Route,
 	SoundReport,
 	ServerMessage,
 	Stats,
@@ -12,6 +13,8 @@ import type {
 	StripeFrame,
 	ToWorker,
 } from './protocol';
+import { createChooser, socketUrl } from './routes';
+import type { Chooser } from './routes';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -38,11 +41,27 @@ let heard = 0;
 const DOUBT_MS = 2500;
 /** And so long, it is. */
 const SILENT_MS = 10_000;
-/** A second connection, made when the first may be dead. Whichever works first is kept: a
- * network that only got stuck needs no new one, and a dead one costs no waiting. */
-let spare: WebSocket | null = null;
+/** More connections, made when the one in use may be dead: over the same way and, a little
+ * later, over the next best. Whichever works first is kept: a network that only got stuck
+ * needs no new one, and a dead one costs no waiting. */
+const spares = new Set<WebSocket>();
 let spareAt = 0;
 const SPARE_MS = 5000;
+const OTHER_MS = 700;
+/** With another way to try, a connection may take this long. */
+const SLOW_OPEN_MS = 1500;
+/** The ways to the server, and which one each connection takes. */
+let chooser: Chooser;
+const over = new WeakMap<WebSocket, Route>();
+/** A connection over a better way, to take the place of the one in use once it is open. */
+let moving: WebSocket | null = null;
+let moveTimer: ReturnType<typeof setTimeout> | undefined;
+/** Not in the middle of something: a key held or typed on one connection and let go on the
+ * other might arrive the other way round. */
+const IDLE_MS = 800;
+const MOVE_MS = 8000;
+let used = 0;
+const held = new Set<string>();
 /** The least time (ms, by both clocks) a ping of this connection took. */
 let soonest = Infinity;
 /** Later than that by so much, a ping is an old one that waited here: phones hold back what
@@ -108,24 +127,80 @@ function post(m: FromWorker, transfer: Transferable[] = []) {
 	self.postMessage(m, transfer);
 }
 
-function connect() {
-	if (!wantSocket || (ws && ws.readyState < WebSocket.CLOSING)) return;
-	ws = dial();
+/** What the page sends to the desktop. */
+function noteInput(command: string) {
+	const [what, which, down] = command.split(',', 3);
+	if (what === 'r') held.clear();
+	else if ((what === 'k' || what === 'b') && down === '1')
+		held.add(what + which);
+	else if (what === 'k' || what === 'b') held.delete(what + which);
+	used = performance.now();
+}
+const idle = (ms: number) => !held.size && performance.now() - used > ms;
+
+/** Connects over another way and goes over to it. */
+function move(to: Route) {
+	clearTimeout(moveTimer);
+	if (moving || !wantSocket || !ws || over.get(ws)?.url === to.url) return;
+	if (!idle(IDLE_MS)) {
+		moveTimer = setTimeout(() => move(to), IDLE_MS);
+		return;
+	}
+	const sock = dial(to);
+	moving = sock;
+	setTimeout(() => {
+		if (sock !== moving) return;
+		chooser.failed(to);
+		dropMoving();
+	}, MOVE_MS);
+}
+function dropMoving() {
+	const sock = moving;
+	moving = null;
+	sock?.close();
 }
 
-function dial(): WebSocket {
-	const sock = new WebSocket(url);
-	let opened = Infinity;
+/** A connection over `route`; the page's own address knows it by its cookie. */
+function socket(route: Route, sound = false): WebSocket {
+	const home = new URL(url);
+	if (route.url === chooser.own.url) {
+		if (sound) home.searchParams.set('sound', '1');
+		return new WebSocket(home);
+	}
+	const page = home.searchParams.get('page') ?? '';
+	const u = socketUrl(route, sound ? { page, sound: '1' } : { page });
+	const ticket = chooser.ticket();
+	return new WebSocket(u, ticket ? ['voxl', `ticket.${ticket}`] : []);
+}
+
+function connect() {
+	if (!wantSocket || (ws && ws.readyState < WebSocket.CLOSING)) return;
 	heard = performance.now();
+	ws = dial(chooser.first());
+}
+
+function dial(route: Route): WebSocket {
+	const sock = socket(route);
+	over.set(sock, route);
+	let opened = Infinity;
 	sock.binaryType = 'arraybuffer';
 	sock.addEventListener('open', () => {
-		if (sock === spare) {
+		const planned = sock === moving;
+		if (planned && !idle(IDLE_MS / 4)) {
+			dropMoving();
+			move(route);
+			return;
+		}
+		if (planned || spares.has(sock)) {
 			const dead = ws;
-			closed(true);
+			const from = dead && over.get(dead);
+			if (from && !planned && from.url !== route.url) chooser.stuck(from);
+			closed(true, sock, planned);
 			// It may take long to say goodbye.
 			dead?.close();
 		}
 		if (sock !== ws) return;
+		chooser.opened(route);
 		works();
 		opened = heard;
 		soonest = Infinity;
@@ -134,7 +209,9 @@ function dial(): WebSocket {
 		connectSound();
 	});
 	sock.addEventListener('close', () => {
-		if (sock === spare) spare = null;
+		const mine = spares.delete(sock) || sock === moving || sock === ws;
+		if (mine && opened === Infinity) chooser.failed(route);
+		if (sock === moving) moving = null;
 		if (sock === ws) closed(performance.now() - opened > LASTED_MS);
 	});
 	sock.addEventListener('message', (e: MessageEvent<string | ArrayBuffer>) => {
@@ -158,33 +235,57 @@ function dial(): WebSocket {
 	return sock;
 }
 
-/** The connection is gone. One that `worked` is made anew at once: most often the phone cut
- * it while the page was behind, and now someone is waiting. */
-function closed(worked: boolean) {
-	ws = spare;
-	spare = null;
-	post({ t: 'status', s: 'closed' });
+/** The connection is gone, and `next` takes its place if there is one. One that `worked` is
+ * made anew at once: most often the phone cut it while the page was behind, and now someone
+ * is waiting. */
+function closed(
+	worked: boolean,
+	next: WebSocket | null = null,
+	planned = false
+) {
+	const was = ws && over.get(ws);
+	ws = next ?? [...spares][0] ?? moving;
+	if (ws) spares.delete(ws);
+	if (ws === moving) moving = null;
+	heard = performance.now();
+	// The server lets go of what this one held.
+	held.clear();
+	post({ t: 'status', s: 'closed', moving: planned });
 	soundWs?.close();
 	resetDecoder();
-	if (!ws) setTimeout(connect, worked ? 0 : RETRY_MS);
+	if (ws) return;
+	// Nor is there a reason to wait before trying another way.
+	const other = was && chooser.first().url !== was.url;
+	setTimeout(connect, worked || other ? 0 : RETRY_MS);
 }
 
 /** The connection in use does work. */
 function works() {
 	heard = performance.now();
-	const other = spare;
-	spare = null;
-	other?.close();
+	dropSpares();
+}
+function dropSpares() {
+	const old = [...spares];
+	spares.clear();
+	for (const sock of old) sock.close();
 }
 /** It may not. */
 function doubt() {
 	const now = performance.now();
-	if (!wantSocket || !ws || (spare && now - spareAt < SPARE_MS)) return;
-	const [old, since] = [spare, heard];
+	if (!wantSocket || !ws || (spares.size && now - spareAt < SPARE_MS)) return;
+	const route = over.get(ws)!;
+	const other = chooser.other(route);
+	const opening = ws.readyState === WebSocket.CONNECTING;
+	dropSpares();
 	spareAt = now;
-	spare = dial();
-	heard = since;
-	old?.close();
+	// One that is still being made only needs a rival.
+	if (!opening || !other) spares.add(dial(route));
+	if (!other) return;
+	const go = () => {
+		if (spareAt === now && (opening || spares.size)) spares.add(dial(other));
+	};
+	if (opening) go();
+	else setTimeout(go, OTHER_MS);
 }
 setInterval(() => {
 	if (!wantVideo || !ws) return;
@@ -192,17 +293,18 @@ setInterval(() => {
 	if (silence > SILENT_MS) {
 		const dead = ws;
 		closed(true);
-		heard = performance.now();
 		dead.close();
-	} else if (silence > DOUBT_MS) doubt();
+		return;
+	}
+	const slow =
+		ws.readyState === WebSocket.CONNECTING && chooser.other(over.get(ws)!);
+	if (silence > (slow ? SLOW_OPEN_MS : DOUBT_MS)) doubt();
 }, 500);
 
 function connectSound() {
 	if (!wantAudio || muted || ws?.readyState !== WebSocket.OPEN) return;
 	if (soundWs && soundWs.readyState < WebSocket.CLOSING) return;
-	const u = new URL(url);
-	u.searchParams.set('sound', '1');
-	const sock = new WebSocket(u);
+	const sock = socket(over.get(ws)!, true);
 	soundWs = sock;
 	sock.binaryType = 'arraybuffer';
 	sock.addEventListener('open', () => sock.send(cmd.audio(true)));
@@ -224,6 +326,7 @@ function onText(s: string) {
 	if (m.t === 'ping') {
 		send(cmd.pong(m.s));
 		st.rttMs = m.rtt;
+		chooser.rtt(m.rtt);
 		const took = Date.now() - m.s / 1000;
 		soonest = Math.min(soonest, took);
 		if (took - soonest < LATE_MS) works();
@@ -528,12 +631,29 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 			url = m.url;
 			presentToMain = m.presentToMain;
 			ctx = get2dContext(canvas);
+			chooser = createChooser({
+				own: new URL('./', self.location.href).href,
+				current: () =>
+					ws?.readyState === WebSocket.OPEN ? over.get(ws)! : null,
+				move,
+				watching: () => wantVideo && wantSocket,
+				report: post,
+			});
+			chooser.set(m.routes);
 			connect();
 			break;
+		case 'routes':
+			chooser.set(m);
+			break;
+		case 'measure':
+			chooser.measure();
+			break;
 		case 'send':
+			noteInput(m.d);
 			send(m.d);
 			break;
 		case 'sendBin':
+			used = performance.now();
 			if (ws && ws.readyState === WebSocket.OPEN) ws.send(m.d);
 			break;
 		case 'video':
@@ -545,6 +665,7 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 					connect();
 					heard = performance.now();
 					doubt();
+					chooser.again();
 				}
 				send(cmd.video(m.on));
 			}
@@ -558,7 +679,9 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 			wantSocket = m.on;
 			if (m.on) connect();
 			else {
-				spare?.close();
+				clearTimeout(moveTimer);
+				dropSpares();
+				dropMoving();
 				ws?.close();
 			}
 			break;
@@ -574,3 +697,7 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 			break;
 	}
 });
+self.addEventListener('online', () => chooser?.again());
+(
+	navigator as Navigator & { connection?: EventTarget }
+).connection?.addEventListener('change', () => chooser?.again());

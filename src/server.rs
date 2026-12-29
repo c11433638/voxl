@@ -35,6 +35,8 @@ pub struct AppState {
     /// The web client's page, with its title filled in (`index_html`).
     pub index: String,
     pub icons: Arc<crate::icon::Icons>,
+    /// This voxl's addresses (routes.rs).
+    pub routes: Arc<crate::routes::Routes>,
 }
 
 /// The web client's page, titled `title` (--title): the browser tab, and the name of
@@ -215,9 +217,17 @@ async fn stats(State(s): State<AppState>) -> Response {
 /// one that would wait behind the picture whenever the network is slower than it.
 async fn ws_handler(
     ws: WebSocketUpgrade,
+    uri: axum::http::Uri,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
     State(s): State<AppState>,
 ) -> Response {
+    // The one a page shows its ticket with (routes.rs) if it needs one.
+    let ws = ws.protocols(["voxl"]);
+    if let Some(pass) = crate::routes::probe(&uri) {
+        return ws
+            .max_message_size(1 << 10)
+            .on_upgrade(move |socket| crate::routes::answer(socket, s.routes, pass));
+    }
     let sound = q.get("sound").is_some_and(|v| v == "1");
     let page = q.get("page").cloned();
     ws.max_message_size(64 << 20)
@@ -872,6 +882,7 @@ mod tests {
                 "",
                 (Bytes::new(), "image/x-icon"),
             )),
+            routes: Arc::new(crate::routes::Routes::none()),
         };
         (s, input_rx, mic_rx)
     }

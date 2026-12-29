@@ -5,6 +5,8 @@
 //! what a browser sends from another site's page (its `Origin`) unless `--allowed-origins`
 //! names that site. Programs that aren't browsers send no `Origin` and get through.
 
+use crate::login::Foreign;
+use crate::routes::{self, Routes};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderName, StatusCode};
 use axum::middleware::Next;
@@ -17,6 +19,10 @@ pub struct Access {
     hosts: Vec<String>,
     /// Origins (`scheme://host[:port]`), "*" any origin.
     origins: Vec<String>,
+    /// Its addresses as the settings list them (routes.rs): their names count as allowed.
+    routes: Option<Arc<Routes>>,
+    /// There is a login, which looks at tickets.
+    login: bool,
 }
 
 impl Access {
@@ -33,7 +39,15 @@ impl Access {
             // A port given with a host name doesn't matter: the name is what's rebound.
             hosts: list(hosts).iter().map(|h| split_host(h).0).collect(),
             origins: list(origins).iter().map(|o| origin_key(o)).collect(),
+            routes: None,
+            login: false,
         }
+    }
+
+    pub fn with(mut self, routes: Arc<Routes>, login: bool) -> Self {
+        self.routes = Some(routes);
+        self.login = login;
+        self
     }
 
     fn host_allowed(&self, name: &str) -> bool {
@@ -46,6 +60,7 @@ impl Access {
                     || h.strip_prefix('.')
                         .is_some_and(|domain| name == domain || name.ends_with(h.as_str()))
             })
+            || self.routes.as_ref().is_some_and(|r| r.has_host(name))
     }
 
     /// Why a request with these `Host` and `Origin` headers is turned away, or `None` to
@@ -62,6 +77,11 @@ impl Access {
         let lower = origin.to_ascii_lowercase();
         let key = origin_key(&lower);
         if self.origins.iter().any(|o| o == "*" || *o == key) {
+            return None;
+        }
+        // With a login, a page at another of voxl's addresses has to show a ticket.
+        let listed = |r: &Arc<Routes>| r.has_origin(&lower);
+        if !self.login && self.routes.as_ref().is_some_and(listed) {
             return None;
         }
         // voxl's own page: the origin the browser loaded it from is the host it asks for.
@@ -128,9 +148,20 @@ fn value(req: &Request, name: HeaderName) -> Option<&str> {
 
 /// Middleware for every route: answers 403 instead of running the handler for a request
 /// [`Access`] turns away.
-pub async fn check(State(access): State<Arc<Access>>, req: Request, next: Next) -> Response {
+pub async fn check(State(access): State<Arc<Access>>, mut req: Request, next: Next) -> Response {
     let host = value(&req, header::HOST).or_else(|| req.uri().authority().map(|a| a.as_str()));
-    if let Some(why) = access.refuse(host, value(&req, header::ORIGIN)) {
+    let ws = req.uri().path() == "/ws";
+    // Whoever measures the way to here learns nothing but that.
+    let origin = match ws && routes::probe(req.uri()).is_some() {
+        true => None,
+        false => value(&req, header::ORIGIN),
+    };
+    if let Some(why) = access.refuse(host, origin) {
+        let shows = ws && access.login && routes::ticket(req.headers()).is_some();
+        if shows && access.refuse(host, None).is_none() {
+            req.extensions_mut().insert(Foreign);
+            return next.run(req).await;
+        }
         log::warn!("refused {} {}: {why}", req.method(), req.uri().path());
         return (StatusCode::FORBIDDEN, why).into_response();
     }

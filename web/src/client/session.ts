@@ -3,6 +3,7 @@
 import type { App } from './app';
 import { installed } from './app';
 import { dropPage } from './kept';
+import { dropPasses } from './routes';
 
 const BACKGROUND_MS = 5 * 60 * 1000;
 
@@ -96,12 +97,14 @@ export function createSession(app: App) {
 				cache: 'no-store',
 			}).catch(() => null);
 			if (r?.status !== 401) return;
+			dropPasses();
 			await dropPage();
 			location.reload();
 		},
 		async forget() {
 			const r = await fetch('logout', { method: 'POST' }).catch(() => null);
 			if (!r?.ok) return false;
+			dropPasses();
 			await dropPage();
 			// Without a sign-in link's password, which would sign in again.
 			location.replace(location.pathname);

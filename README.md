@@ -224,6 +224,15 @@ To let a page on another site connect, name that site with `--allowed-origins`.
 Programs that aren't browsers (curl, scripts, agents) send no `Origin` and connect as
 usual. A refused request gets a 403 that names the flag to add.
 
+### Routes
+
+If voxl has several addresses (a direct one, a relay, a tunnel), list them in the page's
+settings under 线路 (routes). The page then measures them all, connects over the fastest one
+and moves to another when that is clearly faster or the current one gets stuck, whichever
+address it was opened at. A device can also stick to one. Every address needs HTTPS with a
+certificate the browser trusts and has to pass WebSockets on; the listed host names need no
+`--allowed-hosts`. File uploads and downloads stay on the address the page came from.
+
 ### For agents and scripts
 
 Screenshots and recordings (start voxl with `VOXL_PASSWORD` set, and send it along):

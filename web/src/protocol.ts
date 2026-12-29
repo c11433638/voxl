@@ -216,9 +216,53 @@ export interface Stats {
 }
 
 /** Worker -> page. Server messages other than ping and close are forwarded as is. */
+/** One way to the server, as the settings list them (src/routes.rs). */
+export interface Route {
+	name: string;
+	/** Where the page is there, with a slash at the end. */
+	url: string;
+	off?: boolean;
+}
+/** With these a page measures the server's other addresses and signs in there. */
+export interface Passes {
+	pass: string;
+	/** What this server answers to `pass`, and no other. */
+	proof: string;
+	/** null: there is no login. */
+	ticket: string | null;
+}
+export interface Measured {
+	/** The usual round trip (ms); null if the way doesn't work. */
+	rtt: number | null;
+	/** What ways are compared by: rtt, and what comes late. */
+	score: number | null;
+	why?: 'shut' | 'slow' | 'other';
+	/** Date.now() */
+	at: number;
+}
+/** Page -> worker: the ways there are. */
+export interface RoutesSetup {
+	t: 'routes';
+	routes: Route[];
+	passes: Passes | null;
+	/** The address of the one to use, or '' for the best. */
+	fixed: string;
+	/** Measured when the page was last open. */
+	found?: Record<string, Measured>;
+}
+/** Worker -> page: which one is in use, and how they did, by address. */
+export interface Ways {
+	t: 'ways';
+	now: string;
+	measuring: boolean;
+	found: Record<string, Measured>;
+}
+
 export type FromWorker =
 	| { t: 'frames'; parts: StripeFrame[] }
-	| { t: 'status'; s: 'open' | 'closed' }
+	/** `moving`: closed for another way to the server, which is open already. */
+	| { t: 'status'; s: 'open' | 'closed'; moving?: boolean }
+	| Ways
 	| { t: 'cursor'; buf: ArrayBuffer }
 	| { t: 'clipImage'; buf: ArrayBuffer }
 	| { t: 'log'; s: string }
@@ -227,7 +271,16 @@ export type FromWorker =
 
 /** Page -> worker. */
 export type ToWorker =
-	| { t: 'init'; canvas: OffscreenCanvas; url: string; presentToMain: boolean }
+	| {
+			t: 'init';
+			canvas: OffscreenCanvas;
+			url: string;
+			presentToMain: boolean;
+			routes: RoutesSetup;
+	  }
+	| RoutesSetup
+	/** Measure all ways now. */
+	| { t: 'measure' }
 	| { t: 'send'; d: string }
 	| { t: 'sendBin'; d: ArrayBuffer }
 	| { t: 'video'; on: boolean }

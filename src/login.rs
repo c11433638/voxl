@@ -60,7 +60,17 @@ pub struct Login {
     logins: Logins,
     /// The log isn't shown to those who may only watch (--read-only).
     read_only: bool,
+    /// Which voxl this is (routes.rs): tickets are good for no other, whatever its password.
+    pub place: String,
 }
+
+/// On a request from another origin's page: only a ticket may let it in, not the cookie the
+/// browser sends along whoever asks (access.rs).
+#[derive(Clone)]
+pub struct Foreign;
+
+/// How long a ticket is good for, unless its session ends before.
+const TICKET_SECONDS: u64 = 7 * 24 * 3600;
 
 impl Login {
     pub fn new(user: Option<String>, password: String) -> Self {
@@ -72,6 +82,7 @@ impl Login {
             guesses: Guesses::default(),
             logins: Logins::default(),
             read_only: false,
+            place: String::new(),
         }
     }
 
@@ -162,6 +173,44 @@ impl Login {
                 hmac::verify(&self.session_key(), signed.as_bytes(), &tag).ok()?;
                 (!self.revoked.lock().contains_key(id)).then(|| (id.to_string(), expires))
             })
+    }
+
+    fn ticket_tag(&self, signed: &str) -> hmac::Tag {
+        let text = format!("ticket\0{}\0{signed}", self.place);
+        hmac::sign(&self.session_key(), text.as_bytes())
+    }
+
+    /// Lets the page that sends this request open its WebSocket at another address of this
+    /// voxl, where it has no cookie. Good for nothing else, and ends with the session. The
+    /// flag: whether the browser may remember it.
+    pub fn ticket(&self, uri: &Uri, headers: &HeaderMap) -> Option<(String, bool)> {
+        let now = now();
+        let (id, expires) = match self.current_session(headers, now) {
+            Some(session) => session,
+            // In a frame there may be no cookie, just the password in the address.
+            None if self.has_password(uri, headers) => {
+                (format!("{BRIEF}{}", random_password()), now + 24 * 3600)
+            }
+            None => return None,
+        };
+        let signed = format!("{}.{id}", expires.min(now + TICKET_SECONDS));
+        let tag = self.ticket_tag(&signed);
+        let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(tag);
+        Some((format!("{signed}.{tag}"), !id.starts_with(BRIEF)))
+    }
+
+    fn has_ticket(&self, ticket: &str, now: u64) -> bool {
+        let Some((signed, tag)) = ticket.rsplit_once('.') else {
+            return false;
+        };
+        let Some((expires, id)) = signed.split_once('.') else {
+            return false;
+        };
+        let right =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.ticket_tag(signed));
+        same(tag, &right)
+            && expires.parse::<u64>().is_ok_and(|t| t > now)
+            && !self.revoked.lock().contains_key(id)
     }
 
     fn has_session(&self, headers: &HeaderMap, now: u64) -> bool {
@@ -294,7 +343,7 @@ pub fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -518,6 +567,17 @@ pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) ->
     let player = false;
     if player || PUBLIC.contains(&req.uri().path()) {
         return next.run(req).await;
+    }
+    if req.uri().path() == "/ws" {
+        if crate::routes::probe(req.uri()).is_some() {
+            return next.run(req).await;
+        }
+        if crate::routes::ticket(req.headers()).is_some_and(|t| login.has_ticket(t, now())) {
+            return next.run(req).await;
+        }
+        if req.extensions().get::<Foreign>().is_some() {
+            return (StatusCode::UNAUTHORIZED, "sign in again").into_response();
+        }
     }
     let html = req
         .headers()
