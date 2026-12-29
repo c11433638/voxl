@@ -23,6 +23,7 @@ import { setPasteDir } from './paste';
 import { prefs } from './prefs';
 import { createResize } from './resize';
 import { setupSelection } from './selection';
+import { createRoutes } from './routes';
 import { createSession } from './session';
 import { setupSettings } from './settings';
 import { setupSoftKeys } from './softkeys';
@@ -130,10 +131,11 @@ function main() {
 	});
 	const keyboard = setupKeyboard(app, clipboard, onInteract);
 	const session = createSession(app);
+	const routes = createRoutes(post);
 	const resize = createResize(app);
 	if (resize.isPhone) setupUpright(app);
 	const push = createPush();
-	const settings = setupSettings(app, keyboard, session, resize, push);
+	const settings = setupSettings(app, keyboard, session, resize, push, routes);
 	const hideKeyboard = setupSoftKeys(app, keyboard, pointer.depth);
 	const home = setupHome(app);
 	const selection = setupSelection(app, keyboard, clipboard);
@@ -158,7 +160,13 @@ function main() {
 
 	const offscreen = canvas.transferControlToOffscreen();
 	post(
-		{ t: 'init', canvas: offscreen, url: wsUrl.href, presentToMain: useVideo },
+		{
+			t: 'init',
+			canvas: offscreen,
+			url: wsUrl.href,
+			presentToMain: useVideo,
+			routes: routes.first(),
+		},
 		[offscreen]
 	);
 
@@ -222,11 +230,16 @@ function main() {
 					app.desk.w = 0;
 					mic.closed();
 					resize.closed();
+					// Going over to another way takes a moment only.
+					if (m.moving) break;
 					void session.checkLogin();
 					statusEl.style.display = '';
 					statusEl.textContent = '正在重新连接…';
 				}
 				if (m.s === 'open') updateVisibility(true);
+				break;
+			case 'ways':
+				routes.show(m);
 				break;
 			case 'cursor':
 				cursor.set(m.buf);

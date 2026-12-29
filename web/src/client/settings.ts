@@ -12,6 +12,7 @@ import { notice } from './notice';
 import { prefs, savePrefs, SPEEDS } from './prefs';
 import { canPush, type Push } from './push';
 import type { createResize } from './resize';
+import type { Routes } from './routes';
 import type { Session } from './session';
 
 const mbps = (kbps: number) => `${kbps / 1000} Mbps`;
@@ -108,7 +109,8 @@ export function setupSettings(
 	keyboard: Keyboard,
 	session: Session,
 	resize: ReturnType<typeof createResize>,
-	push: Push
+	push: Push,
+	routes: Routes
 ) {
 	const btn = document.createElement('button');
 	btn.type = 'button';
@@ -168,7 +170,7 @@ export function setupSettings(
 	const delay = document.createElement('p');
 	delay.title =
 		'网络:往返一次,取决于线路;服务器:从画面变化到发出;解码:从收到到显示';
-	panel.append(delay);
+	panel.append(delay, routes.section);
 	let network = 0,
 		server = 0,
 		decode = 0;
@@ -185,7 +187,8 @@ export function setupSettings(
 			['服务器', server],
 			['解码', decode],
 		];
-		delay.textContent = `延迟:${parts
+		const way = routes.name();
+		delay.textContent = `延迟${way ? `(${way})` : ''}:${parts
 			.filter(([, ms]) => ms)
 			.map(([name, ms]) => `${name} ${Math.round(ms)}`)
 			.join(' · ')} ms`;
@@ -338,6 +341,7 @@ export function setupSettings(
 		if (panel.hidden && resize.isPhone) setPhoneSize();
 		showDelay();
 		panel.hidden = !panel.hidden;
+		if (!panel.hidden) routes.opened();
 		beside();
 	});
 	const beside = () => {

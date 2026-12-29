@@ -51,6 +51,7 @@ mod push;
 #[cfg(target_os = "linux")]
 mod raise;
 mod record;
+mod routes;
 #[cfg(target_os = "linux")]
 mod screen;
 mod sending;
@@ -412,6 +413,7 @@ async fn serve(a: HashMap<String, String>) {
     let watch_display = display.clone();
     #[cfg(target_os = "linux")]
     let phone = (phone_resize && resize_on).then(|| phone::Phone::new(phone_display));
+    let routes = std::sync::Arc::new(routes::Routes::load(read_only));
     let state = server::AppState {
         hub: hub.clone(),
         audio: audio_on,
@@ -431,18 +433,25 @@ async fn serve(a: HashMap<String, String>) {
         ),
         index: server::index_html(title),
         icons: std::sync::Arc::new(icon::Icons::load(read_only, title, favicon)),
+        routes: routes.clone(),
     };
     // --allowed-hosts and --allowed-origins: the host names and other sites voxl answers
     // besides IP addresses, localhost and its own page (see access.rs).
-    let access = std::sync::Arc::new(access::Access::new(
+    let access = access::Access::new(
         a.get("allowed-hosts").map(|s| s.as_str()),
         a.get("allowed-origins").map(|s| s.as_str()),
-    ));
+    );
     // The login (see login.rs): a password, given or made up at startup, unless
     // --enable-basic-auth=false.
-    let login =
-        login::Login::from_args(&a).map(|(l, generated)| (std::sync::Arc::new(l), generated));
-    let mut app = server::router(state);
+    let login = login::Login::from_args(&a).map(|(mut l, generated)| {
+        l.place = routes.place();
+        (std::sync::Arc::new(l), generated)
+    });
+    let access = std::sync::Arc::new(access.with(routes.clone(), login.is_some()));
+    let mut app = server::router(state).merge(routes::router(
+        routes,
+        login.as_ref().map(|(l, _)| l.clone()),
+    ));
     // The desktop's notifications on phones (see push.rs).
     #[cfg(target_os = "linux")]
     {

@@ -158,7 +158,7 @@ for smooth scrolling. voxl accepts selkies' command-line flags; other selkies fl
 | `--enable-basic-auth`                                          | `true`                             | ask for a password (see [Login](#login)); `false` serves without one                                              |
 | `--basic-auth-password`                                        | `VOXL_PASSWORD`, else made up      | the password                                                                                                      |
 | `--basic-auth-user`                                            | any                                | the user name a browser's sign-in has to give                                                                     |
-| `--framerate`                                                  | `60`                               | max frames per second on average; the first ones after a pause or a key press may come sooner                      |
+| `--framerate`                                                  | `60`                               | max frames per second on average; the first ones after a pause or a key press may come sooner                     |
 | `--small`                                                      | on with up to 2 cores or 2 GB      | for servers with little CPU: quicker encoding, fewer frames while busy ([more](docs/small-servers.md))            |
 | `--preset`                                                     | `superfast`; `ultrafast` if large  | x264 preset                                                                                                       |
 | `--encoder-threads`                                            | `min(4, ncpu/4)`                   | x264 sliced threads                                                                                               |
@@ -223,6 +223,15 @@ host name, such as through a proxy or as `my-pc.local`, name it with `--allowed-
 To let a page on another site connect, name that site with `--allowed-origins`.
 Programs that aren't browsers (curl, scripts, agents) send no `Origin` and connect as
 usual. A refused request gets a 403 that names the flag to add.
+
+### Routes
+
+If voxl has several addresses (a direct one, a relay, a tunnel), list them in the page's
+settings under 线路 (routes). The page then measures them all, connects over the fastest one
+and moves to another when that is clearly faster or the current one gets stuck, whichever
+address it was opened at. A device can also stick to one. Every address needs HTTPS with a
+certificate the browser trusts and has to pass WebSockets on; the listed host names need no
+`--allowed-hosts`. File uploads and downloads stay on the address the page came from.
 
 ### For agents and scripts
 

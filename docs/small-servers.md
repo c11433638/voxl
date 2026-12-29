@@ -22,7 +22,7 @@ fifth more data, but there are fewer of them.
 ## One command
 
 For a server that should show a browser and nothing else, on Ubuntu 22.04 and later or Debian 12
-and later, x86_64 or aarch64:
+and later (Debian hasn't been tried yet), x86_64 or aarch64:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/c11433638/voxl/main/scripts/small-server.sh -o voxl-small.sh
@@ -88,7 +88,7 @@ voxl 自己占得很少：画面不动时几乎不用 CPU，自身内存 20～40
 
 ## 一条命令装好
 
-适合只想开一个浏览器的小鸡。支持 Ubuntu 22.04 以上、Debian 12 以上，x86 和 ARM 都行：
+适合只想开一个浏览器的小鸡。支持 Ubuntu 22.04 以上、Debian 12 以上（Debian 还没实测），x86 和 ARM 都行：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/c11433638/voxl/main/scripts/small-server.sh -o voxl-small.sh

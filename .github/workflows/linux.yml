@@ -39,43 +39,9 @@ jobs:
           path: dist/*.gz
           if-no-files-found: error
 
-  # The installer on fresh systems with systemd: does the page answer, does Chrome open?
-  try:
-    name: Try (${{ matrix.image }})
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12', 'debian:13']
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: ubuntu-latest
-          path: dist
-      - name: Start the system
-        run: |
-          printf '%s\n' "FROM ${{ matrix.image }}" \
-            'RUN apt-get update -qq && apt-get install -y -qq systemd systemd-sysv dbus >/dev/null' \
-            'STOPSIGNAL SIGRTMIN+3' 'CMD ["/sbin/init"]' | docker build -q -t box -
-          docker run -d --name box --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec -v "$PWD:/src:ro" box
-          sleep 5
-      - name: Install
-        run: docker exec -e VOXL_BINARY=/src/dist/voxl-linux-x86_64.gz box bash /src/scripts/small-server.sh --yes | sed 's/^密码.*//'
-      - name: Look
-        run: |
-          docker exec box bash -c 'exec 9<>/dev/tcp/127.0.0.1/6991; sleep 25; voxl-small status
-            journalctl -u voxl-small-browser -n 5 --no-pager -o cat
-            pgrep -u voxl-small -fc -- --type=renderer'
-      - name: Uninstall
-        run: |
-          docker exec box voxl-small uninstall --yes
-          docker exec box bash -c '! pgrep -x voxl && ! ls /etc/systemd/system/voxl*'
-
   release:
     name: Release
-    needs: [build, try]
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write

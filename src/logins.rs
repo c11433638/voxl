@@ -145,7 +145,7 @@ impl Logins {
 }
 
 /// Creates the file for its owner only.
-fn private(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
+pub fn private(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options.create(true)
