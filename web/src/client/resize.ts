@@ -6,6 +6,8 @@ import type { App } from './app';
 import { prefs, savePrefs } from './prefs';
 
 const DEBOUNCE_MS = 250;
+/** So long after asking, a new size is still the one asked for. */
+const CLAIM_MS = 5000;
 /** Touch screens with a side up to this (CSS px) are phones. */
 const PHONE_SIDE = 600;
 /** Apps need some room: many windows can't get narrower than about 500 pixels. */
@@ -16,8 +18,12 @@ export function createResize(app: App) {
 	/** Only phones resize the desktop; their windows are too small for one shown 1:1. */
 	let phoneOnly = false;
 	let connected = false;
-	/** The desktop's size is another's business for now. */
-	let held = false;
+	/** This viewer was the last to choose the desktop's size, when, and what it was then. */
+	let mine = true;
+	let claimed = 0;
+	let seen = '';
+	/** Why the desktop's size is another's business for now. */
+	const held = new Set<string>();
 	const isPhone =
 		matchMedia('(pointer: coarse)').matches &&
 		Math.min(screen.width, screen.height) <= PHONE_SIDE;
@@ -51,7 +57,8 @@ export function createResize(app: App) {
 		return [Math.round(full.w * s), Math.round(full.h * s)];
 	}
 	function send() {
-		if (held || !scale || !window.innerWidth || !window.innerHeight) return;
+		if (held.size || !scale || !window.innerWidth || !window.innerHeight)
+			return;
 		if (phoneOnly && !isPhone && !prefs.follow) return;
 		measure();
 		const fixed = prefs.phoneSize.split('x').map(Number);
@@ -73,13 +80,21 @@ export function createResize(app: App) {
 		phoneOnly = !!cfg?.phone;
 		// Everyone gets a hello when the desktop changes size. Answering those would make
 		// a phone and a desktop browser undo each other's change forever.
+		const size = `${app.desk.w}x${app.desk.h}`;
+		if (connected && size !== seen)
+			mine = performance.now() - claimed < CLAIM_MS;
+		seen = size;
 		if (phoneOnly && connected) return;
 		connected = true;
-		claim();
+		// Nor does connecting again, which happens by itself, take it from another viewer.
+		if (!phoneOnly || mine) claim();
 	}
 	/** This viewer starts using the desktop: give it the size it wants. */
 	function claim() {
+		if (held.size) return;
 		last = '';
+		mine = true;
+		claimed = performance.now();
 		if (phoneOnly && !isPhone && !prefs.follow) app.send(cmd.phoneDone);
 		else send();
 	}
@@ -94,6 +109,7 @@ export function createResize(app: App) {
 	return {
 		isPhone,
 		setup,
+		claim,
 		/** Whether this viewer may pick the desktop's size. */
 		canPick: () => phoneOnly,
 		/** The size that a phone gets for so many times the usual one. */
@@ -111,16 +127,20 @@ export function createResize(app: App) {
 		/** Picks a size, or null to follow this window. */
 		pick(size: [w: number, h: number] | null) {
 			savePrefs({ follow: !size });
+			mine = true;
+			claimed = performance.now();
 			if (size) app.send(cmd.resolution(...size));
 			else claim();
 		},
 		closed() {
 			connected = false;
 		},
-		/** While a video plays in the phone's player, however the phone is held. */
-		hold(on: boolean) {
-			if (held === on) return;
-			held = on;
+		/** While a video plays in the phone's player, however the phone is held, or while it
+		 * is another device's turn. */
+		hold(why: 'player' | 'turn', on: boolean) {
+			if (held.has(why) === on) return;
+			if (on) held.add(why);
+			else held.delete(why);
 			if (!on && connected) claim();
 		},
 	};

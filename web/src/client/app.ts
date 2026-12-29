@@ -17,6 +17,8 @@ export interface App {
 	remoteMac: boolean;
 	/** The server only shows the desktop (--read-only), from the server's hello. */
 	readOnly: boolean;
+	/** Another device is in use, and only that one gets anything (turns.ts). */
+	waits: boolean;
 	inIframe: boolean;
 	/** Desktop size in pixels; 0 until the server says hello. */
 	desk: { w: number; h: number };

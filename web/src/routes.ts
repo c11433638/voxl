@@ -8,17 +8,20 @@ const PING_EVERY_MS = 150;
 /** As long as a way may take to connect, and then for an answer. */
 const OPEN_MS = 6000;
 const ANSWER_MS = 2000;
-const LOAD_MS = 4000;
 /** What an answer that never came counts as. */
 const LOST_MS = 1000;
 
 /** Looking again, while all is well. */
 const EVERY_MS = 10 * 60_000;
-/** Before moving in the middle of things: once more, to be sure. */
-const CONFIRM_MS = 5000;
-/** Clearly better: by so many ms, and by this part of what it is now. */
-const BETTER_MS = 20;
-const BETTER = 0.1;
+/** Before moving in the middle of things: once more, to be sure, and not again soon. */
+const CONFIRM_MS = 15_000;
+const STAY_MS = 3 * 60_000;
+/** Clearly better: by so many ms, and by this part of what it is now. More in the middle of
+ * things, as the same way differs from time to time. */
+const BETTER = [20, 0.1] as const;
+const MUCH_BETTER = [40, 0.25] as const;
+/** An earlier result still counts for half after so long. */
+const RECENT_MS = 15 * 60_000;
 /** A way that got stuck counts as so much slower for a while. */
 const STUCK_COST = 100;
 const STUCK_FOR_MS = 10 * 60_000;
@@ -32,31 +35,24 @@ export function socketUrl(route: Route, params: Record<string, string>): URL {
 	return u;
 }
 
-/** Round trips (ms), and how long a piece of data the size of a picture took; the result is
- * the usual round trip plus a part of what comes later than that. */
-export function rate(took: number[], load: number) {
+/** Round trips (ms): the usual one, and with a part of what comes later than that. A piece
+ * of data to see how much a way carries would only hold up the picture. */
+export function rate(took: number[]) {
 	const sorted = [...took];
 	sorted.sort((a, b) => a - b);
 	const rtt = sorted[Math.floor(sorted.length / 2)];
 	const worst = sorted.slice(-3);
 	const late = worst.reduce((sum, t) => sum + t, 0) / worst.length - rtt;
-	// A connection that just began needs three to four round trips for that much.
-	const heavy = Math.max(0, load - 4 * rtt);
-	return { rtt, score: rtt + late / 3 + heavy / 4 };
+	return { rtt, score: rtt + late / 3 };
 }
-
-/** One way after the other: together they would only measure each other. */
-let turn: Promise<unknown> = Promise.resolve();
 
 function measure(route: Route, passes: Passes): Promise<Measured> {
 	return new Promise((done) => {
 		const ws = new WebSocket(socketUrl(route, { probe: passes.pass }));
-		ws.binaryType = 'arraybuffer';
 		const took: number[] = [];
 		let sent = 0;
 		let known = false;
 		let ticking: ReturnType<typeof setInterval> | undefined;
-		let loaded: (() => void) | null = null;
 		let timer = setTimeout(() => fail('slow'), OPEN_MS);
 		let over = false;
 		const end = (m: Omit<Measured, 'at'>) => {
@@ -64,7 +60,6 @@ function measure(route: Route, passes: Passes): Promise<Measured> {
 			over = true;
 			clearTimeout(timer);
 			clearInterval(ticking);
-			loaded?.();
 			ws.close();
 			done({ ...m, at: Date.now() });
 		};
@@ -72,30 +67,18 @@ function measure(route: Route, passes: Passes): Promise<Measured> {
 		const ping = () => {
 			if (sent === PINGS) {
 				clearInterval(ticking);
-				timer = setTimeout(() => void load(), ANSWER_MS);
+				timer = setTimeout(finish, ANSWER_MS);
 				return;
 			}
 			sent++;
 			ws.send(`${performance.now()}`);
 		};
-		const load = async () => {
-			clearTimeout(timer);
-			if (loaded || over) return;
+		const finish = () => {
 			if (took.length < PINGS / 2) return fail('slow');
 			while (took.length < PINGS) took.push(LOST_MS);
-			const before = turn;
-			turn = new Promise<void>((next) => (loaded = next));
-			await before;
-			if (over) return;
-			const start = performance.now();
-			const finish = () => end(rate(took, performance.now() - start));
-			timer = setTimeout(finish, LOAD_MS);
-			gotLoad = finish;
-			ws.send('load');
+			end(rate(took));
 		};
-		let gotLoad: (() => void) | null = null;
-		ws.addEventListener('message', (e: MessageEvent<string | ArrayBuffer>) => {
-			if (typeof e.data !== 'string') return gotLoad?.();
+		ws.addEventListener('message', (e: MessageEvent<string>) => {
 			if (!known) {
 				if (e.data !== passes.proof) return fail('other');
 				known = true;
@@ -104,7 +87,7 @@ function measure(route: Route, passes: Passes): Promise<Measured> {
 				return ping();
 			}
 			took.push(performance.now() - Number(e.data));
-			if (took.length === PINGS) void load();
+			if (took.length === PINGS) finish();
 		});
 		ws.addEventListener('close', () => fail('shut'));
 	});
@@ -131,7 +114,9 @@ export function createChooser(o: {
 	let found: Record<string, Measured> = {};
 	/** Ways that don't work, and until when others go first. */
 	const failed = new Map<string, { until: number; times: number }>();
-	const stuck = new Map<string, number>();
+	/** What using them showed: how much slower they are than measured. */
+	const worse = new Map<string, { ms: number; until: number }>();
+	let moved = -Infinity;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let due = Infinity;
 	let last = -Infinity;
@@ -149,8 +134,8 @@ export function createChooser(o: {
 		const m = found[r.url];
 		if (!m) return r.url === own.url ? UNKNOWN : UNKNOWN + 1;
 		if (m.score === null) return 5000;
-		const late = (stuck.get(r.url) ?? 0) > performance.now() ? STUCK_COST : 0;
-		return m.score + late;
+		const w = worse.get(r.url);
+		return m.score + (w && w.until > performance.now() ? w.ms : 0);
 	}
 	/** The best first. Those left out in the settings only when nothing else works. */
 	function order() {
@@ -191,10 +176,19 @@ export function createChooser(o: {
 		// With all of them silent it is this device that is offline.
 		const any = results.some((m) => m.score !== null);
 		if (any || asked)
-			found = Object.fromEntries(list.map((r, i) => [r.url, results[i]]));
+			found = Object.fromEntries(
+				list.map((r, i) => [r.url, smooth(found[r.url], results[i])])
+			);
 		report();
 		if (any) decide();
 		else soon(15_000);
+	}
+	/** One round alone may be off. When the page just opened, the last may be from another
+	 * network, though. */
+	function smooth(old: Measured | undefined, m: Measured): Measured {
+		if (fresh || m.score === null || !old || old.score === null) return m;
+		if (m.at - old.at > RECENT_MS) return m;
+		return { ...m, score: (m.score + old.score) / 2 };
 	}
 	function decide() {
 		const now = o.current();
@@ -203,9 +197,11 @@ export function createChooser(o: {
 		if (!now) return;
 		const chosen = best.url === fixed || gone(now);
 		const [here, there] = [cost(now), cost(best)];
+		const [ms, part] = fresh ? BETTER : MUCH_BETTER;
+		const early = !fresh && performance.now() - moved < STAY_MS;
 		if (
 			best.url === now.url ||
-			(!chosen && here - there < Math.max(BETTER_MS, here * BETTER))
+			(!chosen && (early || here - there < Math.max(ms, here * part)))
 		) {
 			leader = '';
 			fresh = false;
@@ -240,8 +236,11 @@ export function createChooser(o: {
 			report();
 			const now = o.current();
 			if (!now) return;
-			if (more) soon(1000);
-			else soon(1500, 30_000);
+			if (more) {
+				// Just added in the settings: the best may be used at once.
+				fresh = true;
+				soon(1000);
+			} else soon(1500, 30_000);
 			const best = order()[0];
 			const known = best.url === fixed || cost(best) < UNKNOWN;
 			if (gone(now) || (other && known)) o.move(best);
@@ -252,6 +251,7 @@ export function createChooser(o: {
 			order().find((k) => k.url !== r.url && !k.off && !failing(k)) ?? null,
 		opened(r: Route) {
 			failed.delete(r.url);
+			moved = performance.now();
 			high = 0;
 			report();
 			soon(1500, 30_000);
@@ -263,14 +263,19 @@ export function createChooser(o: {
 		},
 		/** Another way got through while `r` said nothing. */
 		stuck(r: Route) {
-			stuck.set(r.url, performance.now() + STUCK_FOR_MS);
+			const until = performance.now() + STUCK_FOR_MS;
+			worse.set(r.url, { ms: STUCK_COST, until });
 		},
 		/** The round trip of the connection in use, twice a second. */
 		rtt(ms: number) {
-			const usual = found[o.current()?.url ?? '']?.rtt;
+			const url = o.current()?.url ?? '';
+			const usual = found[url]?.rtt;
 			high = usual && ms > 1.6 * usual + 40 ? high + 1 : 0;
-			if (high < 8) return;
+			if (!usual || high < 8) return;
 			high = 0;
+			// Its share of what the whole network here suffers is not known: count half.
+			const until = performance.now() + STUCK_FOR_MS;
+			worse.set(url, { ms: (ms - usual) / 2, until });
 			soon(0, patience);
 			patience = Math.min(patience * 2, EVERY_MS);
 		},

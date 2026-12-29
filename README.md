@@ -229,9 +229,17 @@ usual. A refused request gets a 403 that names the flag to add.
 If voxl has several addresses (a direct one, a relay, a tunnel), list them in the page's
 settings under 线路 (routes). The page then measures them all, connects over the fastest one
 and moves to another when that is clearly faster or the current one gets stuck, whichever
-address it was opened at. A device can also stick to one. Every address needs HTTPS with a
+address it was opened at. Measuring takes a few tiny messages. A device can also stick to one. Every address needs HTTPS with a
 certificate the browser trusts and has to pass WebSockets on; the listed host names need no
 `--allowed-hosts`. File uploads and downloads stay on the address the page came from.
+
+### Several devices
+
+Everybody who has the page open gets the picture; the sound goes to the device used last. To
+save traffic, tick 只传给正在用的设备 (only the device in use) in the settings: then the
+picture, too, goes only to the device that was opened, brought to the front, clicked or typed
+in last. The others keep their last picture and go on with a tap or a key, or by themselves
+once the one in use is gone. The setting is shared by all devices and off at first.
 
 ### For agents and scripts
 

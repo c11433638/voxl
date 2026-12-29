@@ -265,6 +265,15 @@ export function setupSettings(
 	}
 	setPush(false);
 
+	const oneBox = check('只传给正在用的设备(所有设备共用)', false, (on) => {
+		app.send(cmd.tune({ one: on ? 1 : 0 }));
+		// It is this one's turn now.
+		if (on) resize.claim();
+	});
+	oneBox.parentElement!.title =
+		'别的设备先不收画面和声音,点一下就接过来;正在用的那台关掉或切到后台后,另一台自动继续';
+	oneBox.parentElement!.hidden = true;
+
 	const shared = document.createElement('details');
 	shared.hidden = true;
 	const title = document.createElement('summary');
@@ -274,7 +283,9 @@ export function setupSettings(
 	/** From each hello: what the server uses now; undefined when it can't be changed. */
 	function setTuning(t: Tuning | undefined, audio: boolean) {
 		shared.hidden = !t;
+		oneBox.parentElement!.hidden = !t;
 		if (!t) return;
+		oneBox.checked = t.now.one === 1;
 		const rows = TUNING.filter(([key]) => audio || key !== 'audioKbps').map(
 			([key, label, choices, text]) => {
 				const values = new Map(choices);

@@ -622,8 +622,7 @@ fn send_cursor(conn: &RustConnection, hub: &Hub) {
         ]);
     }
     let b = Bytes::from(msg);
-    *hub.cursor.lock() = Some(b.clone());
-    hub.broadcast(|| Out::Bin(b.clone()));
+    hub.show_cursor(b);
 }
 
 fn percent_encode(path: &str) -> String {

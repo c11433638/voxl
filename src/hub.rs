@@ -37,6 +37,8 @@ pub struct Stuck {
     times: u32,
     at: Option<Instant>,
     now: bool,
+    /// When it last got a keyframe.
+    keyed: Option<Instant>,
 }
 
 /// It is stuck once nothing was confirmed so often in a row.
@@ -70,8 +72,14 @@ pub struct Client {
     pub page: std::sync::OnceLock<String>,
     /// It is that page's connection for the picture and the input, not the one for sound.
     pub main: AtomicBool,
+    /// It was used for that: a page makes some more in doubt, and drops them again.
+    pub watched: AtomicBool,
     /// The page has made a new one instead.
     pub replaced: tokio::sync::Notify,
+    /// Somebody looks at its page, if only at a video in the phone's player.
+    pub here: AtomicBool,
+    /// Another device is in use, and only that one gets anything (`Hub::settle`).
+    pub waits: AtomicBool,
     /// When it was last clicked, typed or scrolled in, at first when it came.
     pub used: Mutex<Instant>,
     pub held: Mutex<Held>,
@@ -102,6 +110,19 @@ impl Client {
         let _ = self.tx.send(m);
     }
 
+    /// The picture starts, with a keyframe.
+    pub fn begin(&self) {
+        *self.stuck.lock() = Default::default();
+        self.inflight.lock().clear();
+        self.started.store(false, Ordering::Relaxed);
+        self.needs_keyframe.store(true, Ordering::Relaxed);
+    }
+
+    pub fn say_waits(&self) {
+        let on = self.waits.load(Ordering::Relaxed);
+        self.send(Out::Text(format!("{{\"t\":\"wait\",\"on\":{on}}}")));
+    }
+
     /// Nothing of what it got was confirmed in time: start over with a keyframe.
     pub fn stalled(&self) {
         let mut s = self.stuck.lock();
@@ -129,12 +150,66 @@ impl Client {
         }
     }
 
+    /// Whether to make a keyframe for it now. All viewers get the same ones, and see the
+    /// picture go coarse for a moment if something moves meanwhile. So one that can't keep up
+    /// waits longer each time (4 to 64 s) while another keeps up that was used later. A stuck
+    /// one asks seldom enough itself.
+    pub fn wants_keyframe(&self, all: &[Arc<Client>]) -> bool {
+        if !self.needs_keyframe.load(Ordering::Relaxed) {
+            return false;
+        }
+        let s = self.stuck.lock();
+        let Some(keyed) = s.keyed.filter(|_| s.times > 0 && !s.now) else {
+            return true;
+        };
+        let wait = Duration::from_secs(4 << (s.times - 1).min(4));
+        drop(s);
+        keyed.elapsed() >= wait || !self.is_second(all)
+    }
+
+    /// Whether another one keeps up that was used later: that one is being looked at, and must
+    /// not suffer from this one's connection.
+    pub fn is_second(&self, all: &[Arc<Client>]) -> bool {
+        all.iter().any(|c| c.keeps_up() && c.used_after(self))
+    }
+
+    /// Whether it couldn't keep up lately.
+    pub fn lagged(&self) -> bool {
+        self.stuck.lock().times > 0
+    }
+
+    /// Whether somebody has the whole picture who should not see it go coarse for a moment
+    /// because this one needs a keyframe.
+    pub fn disturbs(&self, all: &[Arc<Client>]) -> bool {
+        all.iter().any(|c| {
+            c.keeps_up()
+                && !c.needs_keyframe.load(Ordering::Relaxed)
+                && (c.used_after(self) || (c.id != self.id && c.page.get() == self.page.get()))
+        })
+    }
+
+    fn keeps_up(&self) -> bool {
+        self.started.load(Ordering::Relaxed) && self.stuck.lock().times == 0
+    }
+
+    fn used_after(&self, other: &Client) -> bool {
+        self.id != other.id && *self.used.lock() > *other.used.lock()
+    }
+
+    /// One was made.
+    pub fn keyed(&self) {
+        if self.needs_keyframe.swap(false, Ordering::Relaxed) {
+            self.stuck.lock().keyed = Some(Instant::now());
+        }
+    }
+
     pub fn on_ack(&self, id: u32) {
         {
             let mut s = self.stuck.lock();
             if s.now {
                 // It got nothing but keyframes, so it has to begin with one.
                 s.now = false;
+                s.times = 1;
                 s.at = Some(Instant::now());
                 self.started.store(false, Ordering::Relaxed);
                 self.needs_keyframe.store(true, Ordering::Relaxed);
@@ -437,6 +512,9 @@ impl Hub {
             }),
             page: Default::default(),
             main: AtomicBool::new(false),
+            watched: AtomicBool::new(false),
+            here: AtomicBool::new(false),
+            waits: AtomicBool::new(false),
             replaced: Default::default(),
             used: Mutex::new(Instant::now()),
             held: Default::default(),
@@ -447,7 +525,9 @@ impl Hub {
     }
 
     pub fn remove_client(&self, id: u64) {
-        self.clients.lock().retain(|c| c.id != id);
+        let mut clients = self.clients.lock();
+        clients.retain(|c| c.id != id);
+        drop(clients);
         self.wake();
     }
 
@@ -468,19 +548,52 @@ impl Hub {
             let used = *page.used.lock();
             (there, used, c.id)
         };
-        let sound = clients.iter().filter(|c| c.audio.load(Ordering::Relaxed));
+        let sound = clients
+            .iter()
+            .filter(|c| c.audio.load(Ordering::Relaxed) && !c.waits.load(Ordering::Relaxed));
         sound.max_by_key(|c| rank(c)).map(|c| c.id)
     }
 
     /// The page's earlier connection, should it still be here, is dead: nothing waits for it.
     pub fn replace(&self, c: &Client) {
+        let Some(page) = c.page.get() else { return };
         for old in self.clients.lock().iter() {
             let main = old.id < c.id && old.main.load(Ordering::Relaxed);
-            if main && c.page.get().is_some() && old.page.get() == c.page.get() {
+            if main && old.page.get() == Some(page) {
                 old.video.store(false, Ordering::Relaxed);
+                old.here.store(false, Ordering::Relaxed);
                 old.replaced.notify_one();
             }
         }
+    }
+
+    /// With the setting "only the device in use", the page used last has picture and sound, of
+    /// those that are looked at. The others are told to wait.
+    pub fn settle(&self) {
+        self.take_turns(self.tuning.get().is_some_and(|t| t.values().one == 1));
+    }
+
+    fn take_turns(&self, on: bool) {
+        let clients = self.clients.lock();
+        let first = clients
+            .iter()
+            .filter(|c| on && c.here.load(Ordering::Relaxed))
+            .max_by_key(|c| *c.used.lock())
+            .and_then(|c| c.page.get());
+        for c in clients.iter() {
+            let Some(page) = c.page.get() else { continue };
+            let waits = first.is_some_and(|f| f != page);
+            if c.waits.swap(waits, Ordering::Relaxed) == waits || !c.main.load(Ordering::Relaxed) {
+                continue;
+            }
+            c.begin();
+            c.say_waits();
+            if let (false, Some(cursor)) = (waits, self.cursor.lock().clone()) {
+                c.send(Out::Bin(cursor));
+            }
+        }
+        drop(clients);
+        self.wake();
     }
 
     /// Those who are watching. One that fell silent, such as a computer gone to sleep, is
@@ -488,7 +601,9 @@ impl Hub {
     /// starts over with a keyframe.
     pub fn video_clients(&self) -> Vec<Arc<Client>> {
         let clients = self.clients.lock();
-        let on = clients.iter().filter(|c| c.video.load(Ordering::Relaxed));
+        let on = clients
+            .iter()
+            .filter(|c| c.video.load(Ordering::Relaxed) && !c.waits.load(Ordering::Relaxed));
         let (away, here): (Vec<_>, Vec<_>) = on
             .cloned()
             .partition(|c| c.main.load(Ordering::Relaxed) && c.heard.lock().elapsed() > AWAY);
@@ -525,6 +640,16 @@ impl Hub {
             c.started.store(false, Ordering::Relaxed);
             c.needs_keyframe.store(true, Ordering::Relaxed);
             c.send(Out::Text(hello.clone()));
+        }
+    }
+
+    /// Also remembers it, for those who come or go on later.
+    pub fn show_cursor(&self, cursor: Bytes) {
+        *self.cursor.lock() = Some(cursor.clone());
+        for c in self.clients.lock().iter() {
+            if !c.waits.load(Ordering::Relaxed) {
+                c.send(Out::Bin(cursor.clone()));
+            }
         }
     }
 
@@ -592,6 +717,65 @@ mod tests {
         c.on_ack(3);
         c.stalled();
         assert!(!c.is_stuck());
+    }
+
+    #[test]
+    fn only_the_device_in_use_gets_the_picture() {
+        let hub = Hub::new();
+        let [computer, computer_sound] = page(&hub, "computer");
+        let [phone, phone_sound] = page(&hub, "phone");
+        for c in [&computer, &phone] {
+            c.main.store(true, Ordering::Relaxed);
+            c.video.store(true, Ordering::Relaxed);
+            c.here.store(true, Ordering::Relaxed);
+        }
+        let watching = || hub.video_clients().iter().map(|c| c.id).collect::<Vec<_>>();
+        hub.take_turns(false);
+        assert_eq!(watching(), [computer.id, phone.id]);
+        hub.take_turns(true);
+        assert_eq!(watching(), [phone.id]);
+        assert_eq!(hub.listener(), Some(phone_sound.id));
+        *computer.used.lock() = Instant::now();
+        computer.needs_keyframe.store(false, Ordering::Relaxed);
+        hub.take_turns(true);
+        assert_eq!(watching(), [computer.id]);
+        assert_eq!(hub.listener(), Some(computer_sound.id));
+        assert!(computer.needs_keyframe.load(Ordering::Relaxed));
+        // Its page was put away: the other one goes on.
+        computer.video.store(false, Ordering::Relaxed);
+        computer.here.store(false, Ordering::Relaxed);
+        hub.take_turns(true);
+        assert_eq!(watching(), [phone.id]);
+        // With nobody there, nobody waits.
+        phone.here.store(false, Ordering::Relaxed);
+        hub.take_turns(true);
+        assert!(!phone.waits.load(Ordering::Relaxed));
+        assert!(!computer.waits.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn one_that_cannot_keep_up_waits_for_its_keyframe_while_another_is_used() {
+        let hub = Hub::new();
+        let [phone, computer] = [(); 2].map(|()| hub.add_client(mpsc::unbounded_channel().0));
+        let all = [phone.clone(), computer.clone()];
+        computer.started.store(true, Ordering::Relaxed);
+        *computer.used.lock() = Instant::now() + Duration::from_secs(1);
+        phone.needs_keyframe.store(true, Ordering::Relaxed);
+        assert!(phone.wants_keyframe(&all), "the first one comes at once");
+        phone.keyed();
+        assert!(!phone.wants_keyframe(&all));
+        phone.stalled();
+        assert!(!phone.wants_keyframe(&all), "it just had one");
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s));
+        phone.stuck.lock().keyed = ago(5);
+        assert!(phone.wants_keyframe(&all));
+        phone.stuck.lock().times = 2;
+        assert!(!phone.wants_keyframe(&all), "longer each time");
+        // The one used last never waits, nor does one that is alone.
+        *phone.used.lock() = Instant::now() + Duration::from_secs(2);
+        assert!(phone.wants_keyframe(&all));
+        *phone.used.lock() = Instant::now();
+        assert!(phone.wants_keyframe(&all[..1]));
     }
 
     /// A page with both its connections; answers them.

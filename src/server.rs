@@ -185,7 +185,7 @@ async fn stats(State(s): State<AppState>) -> Response {
         .iter()
         .map(|c| {
             let (n, age) = c.backlog();
-            serde_json::json!({"id": c.id, "video": c.video.load(Ordering::Relaxed), "inflight": n, "oldest_ms": age,
+            serde_json::json!({"id": c.id, "video": c.video.load(Ordering::Relaxed), "waits": c.waits.load(Ordering::Relaxed), "inflight": n, "oldest_ms": age,
                 "min_rtt_ms": c.min_rtt_ms.load(Ordering::Relaxed), "queue_ms": c.delay.lock().queue_ms as u64, "delivered_kbps": (c.delivered.lock().rate_bps / 1000.0) as u64})
         })
         .collect();
@@ -220,6 +220,7 @@ async fn ws_handler(
     uri: axum::http::Uri,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
     State(s): State<AppState>,
+    headers: HeaderMap,
 ) -> Response {
     // The one a page shows its ticket with (routes.rs) if it needs one.
     let ws = ws.protocols(["voxl"]);
@@ -230,12 +231,13 @@ async fn ws_handler(
     }
     let sound = q.get("sound").is_some_and(|v| v == "1");
     let page = q.get("page").cloned();
+    let from = from(&headers);
     ws.max_message_size(64 << 20)
         .on_upgrade(move |socket| async move {
             if sound {
                 handle_sound(socket, s, page).await;
             } else {
-                handle_socket(socket, s, page).await;
+                handle_socket(socket, s, page, from).await;
             }
         })
 }
@@ -281,7 +283,21 @@ async fn handle_sound(socket: WebSocket, s: AppState, page: Option<String>) {
     s.hub.remove_client(client.id);
 }
 
-async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>) {
+/// For the log: the kind of device, and the address it came to.
+fn from(headers: &HeaderMap) -> String {
+    let text = |name| {
+        let v = headers.get(name).and_then(|v| v.to_str().ok());
+        v.unwrap_or_default()
+    };
+    let agent = text(header::USER_AGENT);
+    let kinds = ["iPhone", "iPad", "Android", "Windows", "Macintosh", "Linux"];
+    let kind = kinds.iter().find(|k| agent.contains(**k));
+    let host = text(header::HOST).chars().filter(|c| !c.is_control());
+    let host: String = host.take(80).collect();
+    format!("{} at {host}", kind.unwrap_or(&"other"))
+}
+
+async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>, from: String) {
     use futures_util::{SinkExt, StreamExt};
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
@@ -296,10 +312,16 @@ async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>) {
         s.hub.add_client(tx)
     };
     client.main.store(true, Ordering::Relaxed);
+    // Until it says how long ago that was: connecting alone doesn't mean somebody uses it.
+    *client.used.lock() = s.epoch;
     if let Some(page) = page {
         let _ = client.page.set(page);
     }
-    log::info!("client {} connected", client.id);
+    log::info!(
+        "client {} connected: {from}, page {}",
+        client.id,
+        client.page.get().map_or("-", |p| p.get(..4).unwrap_or(p))
+    );
     // A viewer arriving at a dimmed Mac sees its screen, as a local user would.
     #[cfg(target_os = "macos")]
     crate::mac::wake_display();
@@ -382,6 +404,7 @@ async fn handle_socket(socket: WebSocket, s: AppState, page: Option<String>) {
     pinger.abort();
     writer.abort();
     s.hub.remove_client(client.id);
+    settle_soon(&s.hub);
     let_go(&s.hub, &client);
     if let Some(tx) = &s.mic {
         let _ = tx.send(crate::mic::MicMsg::Stop(client.id));
@@ -444,7 +467,18 @@ fn send_input(hub: &Hub, client: &Client, event: InputEvent) {
 /// Commands a --read-only viewer may send: acks, video and audio on/off, keyframe
 /// requests and ping replies. Everything else acts on the desktop (input, clipboard,
 /// microphone, resizing) and is dropped. The web client keeps the same list.
-const READ_ONLY_COMMANDS: &[&str] = &["a", "v", "au", "so", "kf", "po"];
+const READ_ONLY_COMMANDS: &[&str] = &["a", "v", "hi", "au", "so", "kf", "po"];
+
+/// How long the device in use may be gone before another one that waits goes on.
+const BACK_SOON: Duration = Duration::from_secs(5);
+
+fn settle_soon(hub: &Arc<Hub>) {
+    let hub = hub.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(BACK_SOON).await;
+        hub.settle();
+    });
+}
 
 fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collections::VecDeque<u32>) {
     let (cmd, rest) = t.split_once(',').unwrap_or((t, ""));
@@ -454,9 +488,16 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
     if s.read_only && !READ_ONLY_COMMANDS.contains(&cmd) {
         return;
     }
-    // Clicked, typed, scrolled, or in front again: this page is in use now.
-    if matches!(cmd, "b" | "k" | "t" | "s" | "sp") || t == "v,1" {
+    // Clicked, typed, scrolled or set something: this page is in use now.
+    if matches!(cmd, "b" | "k" | "t" | "s" | "sp" | "set") {
         *c.used.lock() = Instant::now();
+        if c.waits.load(Ordering::Relaxed) {
+            s.hub.settle();
+        }
+    }
+    // The desktop's size follows the device in use only.
+    if c.waits.load(Ordering::Relaxed) && matches!(cmd, "sz" | "res" | "pd") {
+        return;
     }
     if matches!(cmd, "b" | "k" | "t") {
         s.hub.touched.store(true, Ordering::Relaxed);
@@ -652,10 +693,17 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
         }
         // set,<json>: change picture or sound settings for everyone (see tuning.rs).
         "set" => {
-            if s.hub.tuning.get().is_some_and(|t| t.change(rest)) {
+            let Some(tuning) = s.hub.tuning.get() else {
+                return;
+            };
+            let one = tuning.values().one;
+            if tuning.change(rest) {
                 // The video thread restarts the stream, which tells every viewer.
                 s.hub.retune.store(true, Ordering::Relaxed);
                 s.hub.wake();
+            }
+            if tuning.values().one != one {
+                s.hub.settle();
             }
         }
         // A desktop browser connected: take back what a phone changed.
@@ -676,17 +724,34 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 p.choose(&s.hub, crate::screen::fit(w, h, max));
             }
         }
+        // hi,ms: its page was used so long ago, or came to the front.
+        "hi" => {
+            if let Some(ms) = num::<u32>(&mut it) {
+                let ago = Duration::from_millis(ms.into());
+                *c.used.lock() = Instant::now().checked_sub(ago).unwrap_or(s.epoch);
+                s.hub.settle();
+            }
+        }
+        // v,1: pictures, please; v,0,1: none, though somebody is there.
         "v" => {
             let on = rest == "1";
-            s.hub.replace(c);
+            let here = on || rest == "0,1";
+            // In this order somebody is watching all the time.
             c.video.store(on, Ordering::Relaxed);
-            if on {
-                *c.stuck.lock() = Default::default();
-                c.inflight.lock().clear();
-                c.started.store(false, Ordering::Relaxed);
-                c.needs_keyframe.store(true, Ordering::Relaxed);
+            if !c.watched.swap(true, Ordering::Relaxed) {
+                s.hub.replace(c);
             }
-            s.hub.wake();
+            if on {
+                c.begin();
+            }
+            if c.here.swap(here, Ordering::Relaxed) && !here {
+                settle_soon(&s.hub);
+            } else {
+                s.hub.settle();
+            }
+            if c.page.get().is_some() {
+                c.say_waits();
+            }
         }
         "au" => c.audio.store(rest == "1" && s.audio, Ordering::Relaxed),
         // so,gaps,ms: how often the sound broke off in the last seconds, and how much of it

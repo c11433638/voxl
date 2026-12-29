@@ -84,6 +84,21 @@ export function createVideo(
 		}
 	}
 
+	let built = '';
+	/** From each hello. What shows the picture stays if the picture's shape does: a new
+	 * connection, over another way for example, then leaves no gap. */
+	function setup(list: Stripe[]) {
+		const shape = JSON.stringify([app.desk.w, app.desk.h, list]);
+		const now = performance.now();
+		const works = outs.every(
+			(o) =>
+				o.track.readyState === 'live' && !(o.writing && now - o.since > 1000)
+		);
+		if (shape === built && works) return;
+		built = shape;
+		build(list);
+	}
+
 	let rebuilt = 0;
 	/** New tracks and a whole picture for them, when the old ones stopped working. */
 	function rebuild() {
@@ -130,5 +145,5 @@ export function createVideo(
 		onLayout();
 	}
 
-	return { build, present, layout, resume };
+	return { setup, present, layout, resume };
 }
