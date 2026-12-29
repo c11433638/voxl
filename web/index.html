@@ -1717,6 +1717,30 @@
 				color: #fff;
 				font: 16px/1.5 var(--font);
 			}
+			#waits {
+				position: fixed;
+				inset: 0;
+				z-index: 9;
+				display: grid;
+				place-content: center;
+				background: #14181fb0;
+				color: #fff;
+				font: 16px/1.5 var(--font);
+				cursor: pointer;
+				touch-action: none;
+				user-select: none;
+				-webkit-user-select: none;
+			}
+			#waits[hidden] {
+				display: none;
+			}
+			#waits p {
+				margin: 16px;
+				padding: 10px 16px;
+				border-radius: 8px;
+				background: #192435;
+				text-align: center;
+			}
 			.f-cancel {
 				padding: 2px 8px;
 				color: var(--text-weak);

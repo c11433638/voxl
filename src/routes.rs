@@ -7,7 +7,6 @@
 //! shows a ticket (login.rs), and before it does, voxl proves there that it is the same one.
 
 use crate::login::{same, state_file, Login};
-use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
@@ -18,7 +17,7 @@ use base64::Engine;
 use ring::hmac;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// More are not worth measuring.
@@ -27,8 +26,6 @@ const NAME_CHARS: usize = 40;
 const URL_BYTES: usize = 300;
 /// How long a page may measure with one pass: it gets a new one each time it opens.
 const PASS_SECONDS: u64 = 7 * 24 * 3600;
-/// What a page gets to see how much a way carries: some three round trips' worth.
-const LOAD: usize = 64 << 10;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Route {
@@ -221,38 +218,22 @@ pub fn ticket(headers: &HeaderMap) -> Option<&str> {
 
 /// Answers what the page sends, at once, for as long as measuring takes.
 pub async fn answer(mut socket: WebSocket, routes: Arc<Routes>, pass: String) {
-    static NOISE: OnceLock<Bytes> = OnceLock::new();
     let proof = routes.proof(&pass, crate::login::now());
     let known = proof.is_some();
     let first = proof.unwrap_or_else(|| "other".into());
     if socket.send(Message::Text(first.into())).await.is_err() || !known {
         return;
     }
-    let mut loads = 0;
     let talk = async {
         for _ in 0..64 {
-            let Some(Ok(msg)) = socket.recv().await else {
-                break;
-            };
-            let reply = match msg {
-                Message::Text(t) if t.as_str() == "load" && loads < 2 => {
-                    loads += 1;
-                    Message::Binary(
-                        NOISE
-                            .get_or_init(|| {
-                                let mut noise = vec![0; LOAD];
-                                let _ = getrandom::fill(&mut noise);
-                                noise.into()
-                            })
-                            .clone(),
-                    )
+            match socket.recv().await {
+                Some(Ok(Message::Text(t))) if t.len() <= 32 => {
+                    if socket.send(Message::Text(t)).await.is_err() {
+                        break;
+                    }
                 }
-                Message::Text(t) if t.len() <= 32 => Message::Text(t),
-                Message::Ping(_) | Message::Pong(_) => continue,
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => break,
-            };
-            if socket.send(reply).await.is_err() {
-                break;
             }
         }
     };

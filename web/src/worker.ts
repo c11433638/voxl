@@ -12,6 +12,7 @@ import type {
 	Stripe,
 	StripeFrame,
 	ToWorker,
+	VideoHeader,
 } from './protocol';
 import { createChooser, socketUrl } from './routes';
 import type { Chooser } from './routes';
@@ -31,6 +32,11 @@ let audioTs = 0;
  * picture whenever that is more than the network takes at once. */
 let soundWs: WebSocket | null = null;
 let wantVideo = true;
+let here = true;
+/** When the page was opened, brought to the front, clicked or typed in last. */
+let inUse = performance.now();
+/** It is another device's turn: nothing new comes. */
+let waits = false;
 let wantAudio = false;
 /** The phone plays it another way. */
 let muted = false;
@@ -60,6 +66,7 @@ let moveTimer: ReturnType<typeof setTimeout> | undefined;
  * other might arrive the other way round. */
 const IDLE_MS = 800;
 const MOVE_MS = 8000;
+const GOODBYE_MS = 2000;
 let used = 0;
 const held = new Set<string>();
 /** The least time (ms, by both clocks) a ping of this connection took. */
@@ -83,6 +90,7 @@ interface StripeState {
 }
 interface PendingFrame {
 	need: number;
+	head: VideoHeader;
 	got: StripeFrame[];
 	t0: number;
 }
@@ -91,6 +99,14 @@ const stripes: StripeState[] = [];
 const frames = new Map<number, PendingFrame>();
 /** Frame ids awaiting presentation, oldest first. */
 const order: number[] = [];
+/** The last frame shown whole, in the encoder's run it belongs to. */
+let shown = -1;
+let run: number | undefined;
+/** A keyframe for another viewer, or for this one's new connection, is coarser than what is
+ * on the screen already. If it shows nothing new, it waits here until it is sharp. */
+const kept = new Map<number, StripeFrame>();
+let keptAt = 0;
+const KEEP_MS = 5000;
 let kfRequested = 0;
 const st = {
 	frames: 0,
@@ -130,6 +146,7 @@ function post(m: FromWorker, transfer: Transferable[] = []) {
 /** What the page sends to the desktop. */
 function noteInput(command: string) {
 	const [what, which, down] = command.split(',', 3);
+	if (/^(b|k|t|s|sp|set)$/.test(what)) inUse = performance.now();
 	if (what === 'r') held.clear();
 	else if ((what === 'k' || what === 'b') && down === '1')
 		held.add(what + which);
@@ -196,8 +213,10 @@ function dial(route: Route): WebSocket {
 			const from = dead && over.get(dead);
 			if (from && !planned && from.url !== route.url) chooser.stuck(from);
 			closed(true, sock, planned);
-			// It may take long to say goodbye.
-			dead?.close();
+			// It may take long to say goodbye. The server lets go of one that works itself,
+			// once it knows this one: so there is always somebody to make pictures for.
+			if (planned) setTimeout(() => dead?.close(), GOODBYE_MS);
+			else dead?.close();
 		}
 		if (sock !== ws) return;
 		chooser.opened(route);
@@ -205,7 +224,8 @@ function dial(route: Route): WebSocket {
 		opened = heard;
 		soonest = Infinity;
 		post({ t: 'status', s: 'open' });
-		send(cmd.video(wantVideo));
+		send(cmd.used(performance.now() - inUse));
+		send(cmd.video(wantVideo, here));
 		connectSound();
 	});
 	sock.addEventListener('close', () => {
@@ -296,9 +316,11 @@ setInterval(() => {
 		dead.close();
 		return;
 	}
+	// Long ways need longer: connecting takes four round trips.
 	const slow =
 		ws.readyState === WebSocket.CONNECTING && chooser.other(over.get(ws)!);
-	if (silence > (slow ? SLOW_OPEN_MS : DOUBT_MS)) doubt();
+	const patience = Math.max(slow ? SLOW_OPEN_MS : DOUBT_MS, st.rttMs * 5);
+	if (silence > Math.min(patience, SPARE_MS)) doubt();
 }, 500);
 
 function connectSound() {
@@ -338,6 +360,10 @@ function onText(s: string) {
 		} catch {}
 		return;
 	}
+	if (m.t === 'wait' && waits !== m.on) {
+		waits = m.on;
+		if (!waits) chooser.again();
+	}
 	if (m.t === 'hello' && canvas) {
 		if (canvas.width !== m.w || canvas.height !== m.h) {
 			canvas.width = m.w;
@@ -345,6 +371,8 @@ function onText(s: string) {
 		}
 		ctx = get2dContext(canvas);
 		layout = m.stripes && m.stripes.length ? m.stripes : [[0, m.h]];
+		if (m.run === undefined || m.run !== run) shown = -1;
+		run = m.run;
 		resetDecoder();
 	}
 	post(m);
@@ -361,6 +389,7 @@ function resetDecoder() {
 	for (const f of frames.values()) for (const g of f.got) g.frame.close();
 	frames.clear();
 	order.length = 0;
+	release(false);
 }
 
 let kfTimer: ReturnType<typeof setTimeout> | undefined;
@@ -462,6 +491,25 @@ function makeDecoder(i: number, codec: string): VideoDecoder {
 	return dec;
 }
 
+function show(parts: StripeFrame[]) {
+	if (presentToMain)
+		post(
+			{ t: 'frames', parts },
+			parts.map((g) => g.frame)
+		);
+	else
+		for (const g of parts) {
+			if (ctx && !noDraw) ctx.drawImage(g.frame, 0, g.y);
+			g.frame.close();
+		}
+}
+/** Drops what is kept back, or shows it when nothing better came. */
+function release(anyway: boolean) {
+	if (anyway) show([...kept.values()]);
+	else for (const g of kept.values()) g.frame.close();
+	kept.clear();
+}
+
 /** Present every complete frame at the head of the queue. */
 function flush() {
 	while (order.length) {
@@ -471,17 +519,26 @@ function flush() {
 		order.shift();
 		frames.delete(id);
 		if (!f) continue;
+		const { key, still, sharp, parts } = f.head;
 		if (f.got.length) {
-			if (presentToMain)
-				post(
-					{ t: 'frames', parts: f.got },
-					f.got.map((g) => g.frame)
-				);
-			else
+			if (key && still && shown >= id - still && !kept.size)
+				keptAt = performance.now();
+			else if (!kept.size) keptAt = 0;
+			const late = performance.now() - keptAt > KEEP_MS;
+			if (keptAt && still && !sharp && !late) {
 				for (const g of f.got) {
-					if (ctx && !noDraw) ctx.drawImage(g.frame, 0, g.y);
-					g.frame.close();
+					kept.get(g.i)?.frame.close();
+					kept.set(g.i, g);
 				}
+			} else {
+				for (const g of f.got) {
+					kept.get(g.i)?.frame.close();
+					kept.delete(g.i);
+				}
+				show([...kept.values(), ...f.got]);
+				kept.clear();
+			}
+			if (f.got.length === parts) shown = id;
 		}
 		send(cmd.ack(id));
 		st.frames++;
@@ -495,7 +552,7 @@ function onVideo(b: Uint8Array) {
 	st.bytes += b.length;
 	let f = frames.get(h.frame);
 	if (!f) {
-		f = { need: h.parts, got: [], t0: performance.now() };
+		f = { need: h.parts, head: h, got: [], t0: performance.now() };
 		frames.set(h.frame, f);
 		order.push(h.frame);
 		st.pipeMs += h.pipe / 10;
@@ -598,6 +655,7 @@ function onAudio(b: Uint8Array) {
 
 setInterval(() => {
 	checkStuck();
+	if (kept.size && performance.now() - keptAt > KEEP_MS) release(true);
 	const now = performance.now();
 	const dt = (now - st.lastReport) / 1000;
 	const n = st.frames;
@@ -636,7 +694,7 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 				current: () =>
 					ws?.readyState === WebSocket.OPEN ? over.get(ws)! : null,
 				move,
-				watching: () => wantVideo && wantSocket,
+				watching: () => wantVideo && wantSocket && !waits,
 				report: post,
 			});
 			chooser.set(m.routes);
@@ -656,10 +714,16 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 			used = performance.now();
 			if (ws && ws.readyState === WebSocket.OPEN) ws.send(m.d);
 			break;
+		case 'use':
+			inUse = performance.now();
+			send(cmd.used(0));
+			break;
 		case 'video':
-			if (wantVideo !== m.on) {
+			if (wantVideo !== m.on || here !== m.here) {
+				const more = m.on && !wantVideo;
 				wantVideo = m.on;
-				if (m.on) {
+				here = m.here;
+				if (more) {
 					resetDecoder();
 					// Also when it is still waiting to try again.
 					connect();
@@ -667,7 +731,7 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 					doubt();
 					chooser.again();
 				}
-				send(cmd.video(m.on));
+				send(cmd.video(m.on, m.here));
 			}
 			break;
 		case 'audio':
@@ -699,5 +763,5 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 });
 self.addEventListener('online', () => chooser?.again());
 (
-	navigator as Navigator & { connection?: EventTarget }
+	self.navigator as WorkerNavigator & { connection?: EventTarget }
 ).connection?.addEventListener('change', () => chooser?.again());

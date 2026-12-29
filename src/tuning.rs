@@ -23,6 +23,8 @@ pub struct Values {
     /// The small mode, 1 or 0: for servers with little CPU (small.rs). Coarser and quicker
     /// encoding, fewer pictures, and fewer still when they take long.
     pub small: u32,
+    /// 1: only the device in use gets picture and sound (`Hub::settle`).
+    pub one: u32,
 }
 
 /// Pictures a second in the small mode, at most, unless a viewer wants others.
@@ -48,6 +50,8 @@ pub struct Changes {
     audio_kbps: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     small: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    one: Option<u32>,
 }
 
 pub struct Tuning {
@@ -72,6 +76,7 @@ impl Tuning {
                 threads: cfg.threads,
                 audio_kbps: audio_bitrate.max(0) as u32 / 1000,
                 small: cfg.small as u32,
+                one: 0,
             },
             max_threads,
             dir.map(|d| d.join("voxl/settings.json")),
@@ -121,6 +126,7 @@ impl Tuning {
             threads: pick(c.threads, d.threads, 1, self.max_threads),
             audio_kbps: pick(c.audio_kbps, d.audio_kbps, 16, 320),
             small,
+            one: pick(c.one, d.one, 0, 1),
         }
     }
 
@@ -134,7 +140,11 @@ impl Tuning {
         {
             let mut c = self.changes.lock();
             *c = match new {
-                None => Changes::default(),
+                // That one is not about quality.
+                None => Changes {
+                    one: c.one,
+                    ..Default::default()
+                },
                 Some(n) => {
                     // A setting put back to its default follows the command line again.
                     let merge = |new: Option<u32>, old: Option<u32>, default: u32| {
@@ -151,6 +161,7 @@ impl Tuning {
                         threads: merge(n.threads, c.threads, d.threads),
                         audio_kbps: merge(n.audio_kbps, c.audio_kbps, d.audio_kbps),
                         small,
+                        one: merge(n.one, c.one, d.one),
                     }
                 }
             };
@@ -216,6 +227,7 @@ mod tests {
         threads: 2,
         audio_kbps: 128,
         small: 0,
+        one: 0,
     };
 
     #[test]

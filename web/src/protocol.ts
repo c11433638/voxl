@@ -41,6 +41,8 @@ export interface Hello {
 	audio: boolean;
 	mic?: boolean;
 	stripes?: Stripe[];
+	/** Of the encoder: frames are numbered anew in each. */
+	run?: number;
 	files?: FilesConfig;
 	/** The server only shows the desktop: the viewer cannot send input. */
 	readOnly?: boolean;
@@ -69,6 +71,8 @@ export interface TuningValues {
 	audioKbps: number;
 	/** 1: the mode for servers with little CPU. */
 	small: number;
+	/** 1: only the device in use gets picture and sound. */
+	one: number;
 }
 export interface Tuning {
 	now: TuningValues;
@@ -114,6 +118,8 @@ export type ServerMessage =
 	| { t: 'pressed'; n: number; on: boolean }
 	/** Whether the page being pulled down is at its top. */
 	| { t: 'pull'; on: boolean }
+	/** Another device is in use, and only that one gets picture and sound now. */
+	| { t: 'wait'; on: boolean }
 	| { t: 'close' };
 
 /** Text commands to the server. */
@@ -153,7 +159,10 @@ export const cmd = {
 	/** Change shared settings; null for the server's defaults. */
 	tune: (change: Partial<TuningValues> | null) =>
 		`set,${JSON.stringify(change)}`,
-	video: (on: boolean) => `v,${on ? 1 : 0}`,
+	/** `here`: somebody is there, though without pictures. */
+	video: (on: boolean, here: boolean) => (on ? 'v,1' : here ? 'v,0,1' : 'v,0'),
+	/** This page was clicked, typed in or brought to the front so long ago. */
+	used: (ms: number) => `hi,${Math.round(ms)}`,
 	audio: (on: boolean) => `au,${on ? 1 : 0}`,
 	/** How the sound played, for the server's log. */
 	sound: (r: SoundReport) => `so,${r.gaps},${r.ms}`,
@@ -176,6 +185,10 @@ export interface VideoHeader {
 	stripe: number;
 	/** Stripe updates that make up this frame. */
 	parts: number;
+	/** The picture is as sharp as it gets. */
+	sharp: boolean;
+	/** How many frames ago the screen last changed: 0 in this one, 255 long ago. */
+	still: number;
 }
 
 export function parseVideoHeader(b: Uint8Array): VideoHeader {
@@ -187,6 +200,8 @@ export function parseVideoHeader(b: Uint8Array): VideoHeader {
 		pipe: u32(6),
 		stripe: b[10],
 		parts: b[12],
+		sharp: (b[1] & 4) !== 0,
+		still: b[13],
 	};
 }
 export const VIDEO_HEADER_BYTES = 16;
@@ -283,7 +298,10 @@ export type ToWorker =
 	| { t: 'measure' }
 	| { t: 'send'; d: string }
 	| { t: 'sendBin'; d: ArrayBuffer }
-	| { t: 'video'; on: boolean }
+	/** `here`: somebody is there, though perhaps without pictures. */
+	| { t: 'video'; on: boolean; here: boolean }
+	/** The page came to the front, or takes over from another device. */
+	| { t: 'use' }
 	/** Take the desktop's sound, once there is something to play it with. */
 	| { t: 'audio'; on: boolean }
 	/** Connect, or close the socket and stay disconnected. */

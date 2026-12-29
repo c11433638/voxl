@@ -30,6 +30,7 @@ import { setupSoftKeys } from './softkeys';
 import { setupToolbar } from './toolbar';
 import { setupUpright } from './upright';
 import { createVideo } from './video';
+import { createTurns } from './turns';
 import { createWatch } from './watch';
 import { createZoom } from './zoom';
 
@@ -40,11 +41,11 @@ import { createZoom } from './zoom';
  * (READ_ONLY_COMMANDS in server.rs), so a page that ignores the hello flag cannot
  * drive the desktop either; this keeps it from sending what would be dropped.
  */
-const READ_ONLY_COMMANDS = new Set(['a', 'v', 'au', 'kf', 'po']);
+const READ_ONLY_COMMANDS = new Set(['a', 'v', 'hi', 'au', 'so', 'kf', 'po']);
 
 function blocksInput(app: App, command: string): boolean {
 	return (
-		(app.readOnly || !app.desk.w) &&
+		(app.readOnly || app.waits || !app.desk.w) &&
 		!READ_ONLY_COMMANDS.has(command.split(',')[0])
 	);
 }
@@ -86,7 +87,7 @@ function main() {
 		},
 		sendBin: (type, bytes) => {
 			// The server drops every binary message from read-only viewers.
-			if (app.readOnly || !app.desk.w) return;
+			if (app.readOnly || app.waits || !app.desk.w) return;
 			const msg = new Uint8Array(bytes.byteLength + 1);
 			msg[0] = type;
 			msg.set(bytes, 1);
@@ -98,6 +99,7 @@ function main() {
 		isMac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
 		remoteMac: false,
 		readOnly: false,
+		waits: false,
 		inIframe: window !== window.top,
 		desk: { w: 0, h: 0 },
 		view: { scale: 1 },
@@ -148,7 +150,13 @@ function main() {
 		pictures = show;
 		updateVisibility();
 		post({ t: 'audio', on: sound });
-		resize.hold(watch.active());
+		resize.hold('player', watch.active());
+	});
+	const turns = createTurns(app, (waits) => {
+		resize.hold('turn', waits);
+		if (waits) mic.stop();
+		// Typing goes to the desktop at once; a phone would bring up its keyboard.
+		else if (matchMedia('(pointer: fine)').matches) keyboard.focus();
 	});
 	const autoKeyboard = setupAutoKeyboard(app);
 	const swipes = setupBack(app, [
@@ -172,15 +180,16 @@ function main() {
 
 	// Stop video when nobody can see it.
 	let videoOn: boolean | null = null;
+	let wasHere = false;
 	function updateVisibility(force = false) {
-		const on =
-			pictures &&
-			!document.hidden &&
-			window.innerWidth > 0 &&
-			window.innerHeight > 0;
-		if (on !== videoOn || force) {
+		const seen =
+			!document.hidden && window.innerWidth > 0 && window.innerHeight > 0;
+		const on = pictures && seen;
+		const here = seen || watch.active();
+		if (on !== videoOn || here !== wasHere || force) {
 			videoOn = on;
-			post({ t: 'video', on });
+			wasHere = here;
+			post({ t: 'video', on, here });
 		}
 	}
 	document.addEventListener('visibilitychange', () => {
@@ -206,7 +215,7 @@ function main() {
 				app.remoteMac = m.os === 'macos';
 				app.readOnly = !!m.readOnly;
 				app.tools.classList.toggle('read-only', app.readOnly);
-				video.build(m.stripes && m.stripes.length ? m.stripes : [[0, m.h]]);
+				video.setup(m.stripes && m.stripes.length ? m.stripes : [[0, m.h]]);
 				video.layout();
 				files.setup(m.files);
 				setPasteDir(m.files?.upload ? m.files.dir : null);
@@ -270,6 +279,9 @@ function main() {
 				break;
 			case 'mic':
 				if (!m.on) mic.stop();
+				break;
+			case 'wait':
+				turns.wait(m.on);
 				break;
 			case 'stats':
 				window.fps = Math.round(m.fps);

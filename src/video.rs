@@ -38,9 +38,13 @@ struct Job {
     buf: Box<I420>,
     idx: usize,
     force_idr: bool,
+    /// The keyframe disturbs somebody who has the whole picture: make it as sharp as that.
+    fine_key: bool,
     paintover: bool,
     /// Last pass of a paint-over burst.
     paintover_final: bool,
+    /// The screen shows something else than in the frame before.
+    moved: bool,
     /// Rows that changed in this capture.
     band: Option<Band>,
     /// Per-macroblock change map for this capture (None: analyse everything).
@@ -220,6 +224,7 @@ fn build(cfg: &VideoConfig, hub: &Arc<Hub>) -> Result<Pipeline, String> {
             threads: fixed,
             crf: cfg.crf,
             max_kbps: cfg.max_kbps,
+            buf_kbit: 0,
         };
         let max_threads = if cfg.adaptive_threads {
             (cfg.threads / layout.len() as u32).max(1)
@@ -257,6 +262,11 @@ fn build(cfg: &VideoConfig, hub: &Arc<Hub>) -> Result<Pipeline, String> {
             extra.remove("resize");
         }
     }
+    // Numbers of frames mean something within this run only.
+    let run = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    hub.hello_extra.lock().insert("run".into(), run.into());
     // New geometry (and a keyframe) for clients already connected; no-op at startup.
     hub.restart_clients();
     Ok(Pipeline {
@@ -279,7 +289,7 @@ fn flow_ok(hub: &Hub, interval_ms: f64) -> bool {
     if clients.iter().all(|c| c.is_stuck()) {
         return false;
     }
-    for c in clients {
+    for c in &clients {
         if c.is_stuck() {
             continue;
         }
@@ -308,12 +318,25 @@ fn flow_ok(hub: &Hub, interval_ms: f64) -> bool {
             }
             continue;
         }
-        if n >= max_n || age > max_age {
-            return false;
+        if n < max_n && age <= max_age {
+            continue;
         }
+        // The one that is used waits a moment for the others, but not again and again.
+        if c.is_second(&clients) && (c.lagged() || age > max_age + SECOND_MS) {
+            log::info!(
+                "client {} is behind ({n} frames, {age} ms); going on without it",
+                c.id
+            );
+            c.stalled();
+            continue;
+        }
+        return false;
     }
     true
 }
+
+/// How long (ms) a viewer may hold up another one that was used later.
+const SECOND_MS: u128 = 300;
 
 /// Delay-based bitrate adaptation: back off toward the measured delivery rate when
 /// acks show queueing, probe upward slowly when the path is clear.
@@ -366,7 +389,10 @@ impl RateCtl {
         let mut rate = f64::MAX;
         let mut delivered = 0f64;
         for c in clients {
-            if !c.started.load(Ordering::Relaxed) || c.is_stuck() {
+            if !c.started.load(Ordering::Relaxed)
+                || c.is_stuck()
+                || (c.lagged() && c.is_second(clients))
+            {
                 continue;
             }
             let q = c.delay.lock().queue_ms;
@@ -691,6 +717,7 @@ fn capture_loop(
     let mut rc = RateCtl::new(cfg.max_kbps as f64, cfg.min_kbps as f64);
     hub.target_kbps.store(rc.target as u32, Ordering::Relaxed);
     let mut had_clients = false;
+    let mut recolored = false;
     let mut full_next = true;
     let mut refiner = Refiner::new(w.div_ceil(16) * h.div_ceil(16), w.div_ceil(16));
     let debug_marker = std::env::var("VOXL_DEBUG_MARKER").is_ok();
@@ -755,6 +782,7 @@ fn capture_loop(
             } else {
                 RateCtl::new(max, min)
             };
+            recolored = true;
             // Both buffers hold the other mode's colors: convert and send everything.
             pending = [Some(cap.full()), Some(cap.full())];
             for c in &clients {
@@ -765,9 +793,7 @@ fn capture_loop(
         for c in &clients {
             c.try_stuck();
         }
-        let want_key = clients
-            .iter()
-            .any(|c| c.needs_keyframe.load(Ordering::Relaxed));
+        let want_key = clients.iter().any(|c| c.wants_keyframe(&clients));
         if !had_clients {
             had_clients = true;
             // Our shm copy may be stale: re-grab everything once.
@@ -925,9 +951,13 @@ fn capture_loop(
         } else {
             false
         };
+        let fine_key = want_key
+            && clients
+                .iter()
+                .any(|c| c.needs_keyframe.load(Ordering::Relaxed) && c.disturbs(&clients));
         if want_key {
             for c in &clients {
-                c.needs_keyframe.store(false, Ordering::Relaxed);
+                c.keyed();
             }
             // Sharpen all of a keyframe once still.
             refiner.mark_all();
@@ -973,8 +1003,10 @@ fn capture_loop(
                 buf,
                 idx,
                 force_idr: want_key,
+                fine_key,
                 paintover,
                 paintover_final: frame_paintover && paintover_left == 0,
+                moved: is_motion || std::mem::take(&mut recolored),
                 mb_dirty: mb_map,
                 band,
                 captured_at: origin,
@@ -1030,7 +1062,9 @@ struct StripeJob {
     /// Valid until the worker replies: the encode loop waits for every stripe.
     buf: SendPtr<I420>,
     ts: i64,
-    force_idr: bool,
+    /// The QP of a keyframe, if it is to be one.
+    key_qp: Option<i32>,
+    fine: bool,
     /// A paint-over or refinement pass (`crf` is the paint-over CRF).
     paintover: bool,
     crf: f32,
@@ -1248,18 +1282,39 @@ fn stripe_worker(
     let mut motion = MotionQuality::new(&s.cfg.preset);
     while let Ok(job) = rx.recv() {
         let buf = unsafe { &*job.buf.0 };
-        let is_motion = !job.force_idr && !job.paintover;
+        let is_motion = job.key_qp.is_none() && !job.paintover;
         let crf = if is_motion {
             motion.crf(job.crf)
         } else {
             job.crf
         };
-        if job.force_idr {
+        if job.key_qp.is_some() {
             // A keyframe is what a new viewer sees first; don't starve it to the
             // steady-state frame budget (up to ~8 frames' worth at 4x the cap).
             let boost = job.cap.saturating_mul(4).max(16_000);
-            s.enc
-                .set_rate_buf(job.crf, boost, boost / s.cfg.fps.max(1) * 8);
+            let buf = boost / s.cfg.fps.max(1) * 8;
+            s.enc.set_rate_buf(job.crf, boost, buf);
+            // x264 fills a larger buffer only bit by bit, so an encoder that is running
+            // can't make a sharp one.
+            if job.fine {
+                match Encoder::new(&EncoderConfig {
+                    threads: if s.max_threads > 1 {
+                        gov.threads
+                    } else {
+                        s.cfg.threads
+                    },
+                    crf: job.crf,
+                    max_kbps: boost,
+                    buf_kbit: buf,
+                    ..s.cfg.clone()
+                }) {
+                    Ok(e) => {
+                        s.enc = e;
+                        motion = MotionQuality::new(&s.cfg.preset);
+                    }
+                    Err(e) => log::error!("encoder reopen failed: {e}"),
+                }
+            }
             s.applied_kbps = 0;
         } else {
             let moved = s.applied_kbps == 0
@@ -1298,8 +1353,8 @@ fn stripe_worker(
         let r = s.enc.encode(
             &planes,
             job.ts,
-            job.force_idr,
-            job.force_idr.then(|| key_qp(job.crf)),
+            job.key_qp.is_some(),
+            job.key_qp,
             info.as_deref_mut(),
             &mut out,
         );
@@ -1394,6 +1449,9 @@ fn encode_loop(
 ) {
     let epoch = Instant::now();
     let mut frame_id: u32 = 0;
+    // The frame that last brought something new, and whether one was left out since.
+    let mut news: u32 = 0;
+    let mut moved = true;
     let n = stripes_in.len();
     let debug_stripes = std::env::var("VOXL_DEBUG_STRIPES").is_ok();
     // Geometry and paint-over bookkeeping stay here; encoders move to their workers.
@@ -1415,6 +1473,7 @@ fn encode_loop(
         .collect();
     while let Ok(job) = rx.recv() {
         let t0 = Instant::now();
+        moved |= job.moved;
         let selected: Vec<bool> = stripes
             .iter()
             .map(|&(y, h, touched)| {
@@ -1453,7 +1512,14 @@ fn encode_loop(
                 let _ = workers[i].0.send(StripeJob {
                     buf: buf_ptr,
                     ts,
-                    force_idr: job.force_idr,
+                    key_qp: job.force_idr.then(|| {
+                        if job.fine_key {
+                            want_crf as i32
+                        } else {
+                            key_qp(want_crf)
+                        }
+                    }),
+                    fine: job.fine_key,
                     paintover: job.paintover,
                     crf: want_crf,
                     cap,
@@ -1499,6 +1565,12 @@ fn encode_loop(
             hub.stats.keyframes.fetch_add(1, Ordering::Relaxed);
         }
         frame_id = frame_id.wrapping_add(1);
+        if std::mem::take(&mut moved) {
+            news = frame_id;
+        }
+        // How many frames ago the screen last changed: a viewer who has it all since then
+        // need not show a keyframe, which is made for another and coarser.
+        let still = frame_id.wrapping_sub(news).min(255) as u8;
         // Server-side pipeline latency (capture -> sent) in 1/10 ms, for client stats.
         let mut pipe = (job.captured_at.elapsed().as_micros() / 100).min(u32::MAX as u128) as u32;
         if job.marker_ms >= 0 {
@@ -1512,15 +1584,17 @@ fn encode_loop(
         let msgs: Vec<Bytes> = parts
             .into_iter()
             .map(|(i, key, mut out)| {
-                // type, flags, frame id, pipe, stripe, stripe count, parts in frame, reserved, y
+                // type, flags, frame id, pipe, stripe, stripe count, parts in frame, still, y
                 out[0] = 0x01;
-                out[1] = (key as u8) | if job.paintover { 2 } else { 0 };
+                out[1] = (key as u8)
+                    | if job.paintover { 2 } else { 0 }
+                    | if job.paintover_final { 4 } else { 0 };
                 out[2..6].copy_from_slice(&frame_id.to_be_bytes());
                 out[6..10].copy_from_slice(&pipe.to_be_bytes());
                 out[10] = i as u8;
                 out[11] = n as u8;
                 out[12] = nparts;
-                out[13] = 0;
+                out[13] = still;
                 out[14..16].copy_from_slice(&(stripes[i].0 as u16).to_be_bytes());
                 Bytes::from(out)
             })
@@ -1756,6 +1830,7 @@ mod tests {
                     threads: 1,
                     crf,
                     max_kbps,
+                    buf_kbit: 0,
                 })
                 .unwrap(),
                 motion: MotionQuality::new(PRESET),

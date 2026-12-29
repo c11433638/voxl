@@ -43,6 +43,8 @@ pub struct EncoderConfig {
     pub crf: f32,
     /// VBV cap in kbit/s (0 = uncapped).
     pub max_kbps: u32,
+    /// Its buffer in kbit (0 = the usual one), full at the start.
+    pub buf_kbit: u32,
 }
 
 pub struct Encoder {
@@ -122,7 +124,10 @@ impl Encoder {
             if cfg.max_kbps > 0 {
                 param.rc.i_vbv_max_bitrate = cfg.max_kbps as i32;
                 // ~1.25 frames of buffer keeps single-frame spikes bounded.
-                param.rc.i_vbv_buffer_size = vbv_buffer_kbit(cfg.max_kbps, cfg.fps) as i32;
+                param.rc.i_vbv_buffer_size = match cfg.buf_kbit {
+                    0 => vbv_buffer_kbit(cfg.max_kbps, cfg.fps),
+                    n => n,
+                } as i32;
             }
             // sRGB content (BT.709 primaries, sRGB transfer) in BT.601 limited range,
             // matching libyuv ARGBToI420 and the macOS NV12 capture.
@@ -294,6 +299,7 @@ mod bench {
                 threads,
                 crf: 24.0,
                 max_kbps: 30000,
+                buf_kbit: 0,
             })
             .unwrap();
             let mut y = vec![0u8; w * h];
