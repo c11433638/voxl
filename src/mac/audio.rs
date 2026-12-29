@@ -67,8 +67,9 @@ impl Encoder {
             m.push(0x02);
             m.extend_from_slice(&self.out[..n as usize]);
             let b = Bytes::from(m);
+            let listener = hub.listener();
             for c in hub.clients.lock().iter() {
-                if c.audio.load(Ordering::Relaxed) {
+                if Some(c.id) == listener {
                     c.send(Out::Bin(b.clone()));
                 }
             }

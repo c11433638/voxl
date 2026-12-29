@@ -5,7 +5,7 @@ import type { App } from './app';
 import { el, installed } from './app';
 import { EDGE } from './touch';
 import { pickIcon, resetIcon } from './icon';
-import type { Keyboard } from './keyboard';
+import type { Keyboard, Modifier } from './keyboard';
 import { createLogins } from './logins';
 import { placeBeside } from './movable';
 import { notice } from './notice';
@@ -171,11 +171,14 @@ export function setupSettings(
 	delay.title =
 		'网络:往返一次,取决于线路;服务器:从画面变化到发出;解码:从收到到显示';
 	panel.append(delay, routes.section);
+	let transport = 'TCP';
 	let network = 0,
 		server = 0,
 		decode = 0;
 	/** Every second: where the time goes between the desktop and this screen. */
 	function setDelay(s: Stats) {
+		transport =
+			s.transport === 'QUIC' ? 'QUIC ' + s.udpRttMs + ' ms + TCP' : 'TCP';
 		network = s.rttMs;
 		// Nothing changed on the screen: the last ones still hold.
 		if (s.fps) [server, decode] = [s.pipeMs, s.decodeMs];
@@ -187,7 +190,7 @@ export function setupSettings(
 			['服务器', server],
 			['解码', decode],
 		];
-		const way = routes.name();
+		const way = [routes.name(), transport].filter(Boolean).join(' · ');
 		delay.textContent = `延迟${way ? `(${way})` : ''}:${parts
 			.filter(([, ms]) => ms)
 			.map(([name, ms]) => `${name} ${Math.round(ms)}`)
@@ -315,9 +318,13 @@ export function setupSettings(
 	}
 
 	// A phone has no keys for these; a computer's own keyboard does.
-	const shortcut = (text: string, keysym: number, shift = false) =>
+	const shortcut = (
+		text: string,
+		keysym: number,
+		mods: Modifier[] = ['ctrl']
+	) =>
 		action(text, () => {
-			keyboard.chord(keysym, shift ? ['ctrl', 'shift'] : ['ctrl']);
+			keyboard.chord(keysym, mods);
 			// Without bringing up the phone's keyboard, unless it is up already.
 			if (app.kbd.dataset.soft) keyboard.focus();
 		});
@@ -327,9 +334,10 @@ export function setupSettings(
 		);
 		shortcut('Ctrl+C', 0x63);
 		shortcut('Ctrl+V', 0x76);
-		shortcut('Ctrl+Shift+C', 0x43, true);
-		shortcut('Ctrl+Shift+V', 0x56, true);
+		shortcut('Ctrl+Shift+C', 0x43, ['ctrl', 'shift']);
+		shortcut('Ctrl+Shift+V', 0x56, ['ctrl', 'shift']);
 		shortcut('Ctrl+A', 0x61);
+		shortcut('Shift+←', 0xff51, ['shift']);
 	}
 	const icon = [
 		action('自定义主屏幕图标', pickIcon),

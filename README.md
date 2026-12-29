@@ -233,6 +233,79 @@ address it was opened at. Measuring takes a few tiny messages. A device can also
 certificate the browser trusts and has to pass WebSockets on; the listed host names need no
 `--allowed-hosts`. File uploads and downloads stay on the address the page came from.
 
+### Optional WebTransport media
+
+WebSockets work on their own. On a direct HTTPS route, voxl can also use
+WebTransport over QUIC. For example, with a reverse proxy already serving HTTPS
+on TCP 26991, add these options to the existing voxl command and allow UDP
+26991 to reach voxl through both the host and cloud firewalls.
+
+```sh
+--wt-bind=0.0.0.0:26991 --wt-origins=https://desktop.example.com:26991
+```
+
+`0.0.0.0` is IPv4 only. If the name has an IPv6 address as well, bind to
+`[::]:26991`: browsers would try that address and stay on TCP otherwise.
+
+The equivalent environment variables are `VOXL_WT_BIND` and `VOXL_WT_ORIGINS`.
+Use a comma-separated list of public HTTPS origins with no path. Only include
+routes that forward UDP to this listener. TCP-only tunnels and other routes
+continue to work. The server leaves UDP disabled if the bind option is absent.
+Remove the options and restart voxl to turn it off.
+
+The HTTPS proxy can keep its private key. By default voxl rotates a short-lived
+certificate in memory every week and sends its SHA-256 fingerprint over the
+authenticated WebSocket. Alternatively, supply a trusted PEM chain and private
+key with `--wt-cert` and `--wt-key` and restart after renewal. Each WebTransport
+session must present a single-use, 15-second ticket from the matching socket
+and browser origin. The ticket travels in a stream, outside URLs and logs.
+
+The first picture uses TCP. After the QUIC handshake and datagram check,
+keyframes, large stripes and geometry changes use a reliable QUIC stream.
+Delta stripes of up to 1100 bytes and stripes with an unprotected single
+fragment at the end also use the stream. Other deltas up to 35,200 bytes
+use 1100-byte fragments and one XOR parity packet per
+group of up to eight fragments. The receiver can recover one missing fragment
+per protected group. After a 12–45 ms reordering window it requests a missing
+stripe once and holds dependent pictures in order. When both endpoints
+support TCP repair, the server sends that stripe over the existing WebSocket.
+Older clients use the reliable QUIC stream for repairs. The browser matches
+the sequence and size against a pending request and ignores late duplicates.
+It waits 250–1500 ms depending on round-trip time and jitter. After a repair
+the sender uses reliable video
+for two seconds, then groups of four for twenty seconds. If the repair expires
+or times out, the sender refreshes geometry and sends a new keyframe over QUIC,
+keeping video on the reliable stream for eight seconds. The browser falls back
+to TCP if QUIC goes silent or the reset stalls for 2.4–6 seconds. Server logs
+include recovery and fallback reasons, with browser diagnostics when available.
+
+Audio and microphone packets that fit, along with absolute
+pointer previews use datagrams. TCP still carries button events, final pointer
+positions, keyboard input, clipboard, file transfers and session control.
+
+Open the route settings to measure TCP and QUIC where available. Successful
+QUIC measurements count twice as much as TCP in the automatic route score.
+A lost QUIC connection falls back to the existing socket. A visible, active
+page retries after 30 seconds, including after a construction failure.
+TCP video latency samples expire after 30 seconds without an update.
+If video acknowledgments are persistently slow
+on QUIC, the browser tries TCP. When at least 12 frames confirm that TCP is
+over 60 ms faster, the browser extends that retry interval to two minutes.
+Browsers without WebTransport use TCP throughout. The worker uses
+`datagrams.createWritable()` where available (including Safari), falling back
+to `datagrams.writable` for older implementations. Both media and route probes
+use the same interface. To test only the address you opened, use
+`?stats&route=direct` on that address. This bypasses automatic route selection
+for the page without changing saved preferences. TCP fallback remains enabled.
+Use `?transport=tcp` to compare, or `?stats` to see the current transport,
+round-trip time, recovered fragments and retransmission requests. The network
+queue (net) counts pending QUIC records. A transport switch starts a new
+statistics interval. ACK averages video send to browser
+acknowledgment, including the return trip. Input→frame samples a click, key
+or scroll to the first changed frame submitted for display after an ordered
+server marker. Unrelated animation can affect this estimate. These figures are also in `window.voxlStats`. Run `node --test tests/transport.mjs`
+with Node 22+ and esbuild to test packet loss and reordering locally.
+
 ### Several devices
 
 Everybody who has the page open gets the picture; the sound goes to the device used last. To
@@ -372,18 +445,19 @@ voxl --addr=0.0.0.0 --tls
 
 ## FAQ
 
-**Why a WebSocket and not WebRTC?** One WebSocket goes wherever a web page does: through
+**Why keep WebSockets?** They can pass through
 reverse proxies, tunnels and sandbox preview URLs, with no TURN servers or UDP ports to
 open. The browser decodes each frame the moment it arrives with WebCodecs, without
 WebRTC's jitter buffer, and voxl runs its own rate control, which keeps latency low on a
 clean link. The trade-off is TCP: on a link that drops packets (bad Wi-Fi, a weak mobile
-signal) a lost packet holds up the frames behind it, where WebRTC can skip ahead.
+signal) a lost packet holds up the frames behind it. Direct HTTPS deployments can
+use [WebTransport](#optional-webtransport-media) to recover some losses locally.
 
 **How is it different from Moonlight and Sunshine?** They're for playing games on your
 own GPU machine through the Moonlight app, and for that they're the better fit. voxl was
 built for things like software factories that use headless VMs and sandboxes (CI,
 computer-use agents), usually on Xvfb with no GPU. It streams them to a plain browser tab
-over one WebSocket and has APIs for agents.
+over WebSockets with optional QUIC media and has APIs for agents.
 
 **How is it different from RustDesk?** RustDesk is an open-source alternative to
 TeamViewer and AnyDesk, for reaching your own computers or helping someone with theirs:

@@ -13,6 +13,8 @@ export const Bin = {
 	Cursor: 0x03,
 	/** Server: clipboard image (PNG). */
 	ClipImage: 0x04,
+	/** Server: requested QUIC stripe, sequence:u32 followed by video bytes. */
+	Repair: 0x05,
 	/** Client: clipboard image (PNG). */
 	ClipImageUp: 0x11,
 	/** Client: microphone Opus packet. */
@@ -104,9 +106,20 @@ export interface Selected {
 
 /** JSON text messages from the server. */
 export type ServerMessage =
+	| {
+			t: 'wtOffer';
+			recovery?: boolean;
+			tcpRepair?: boolean;
+			token: string;
+			origins: string[];
+			pin: number[] | null;
+	  }
+	| { t: 'wtStart' }
+	| { t: 'wtEnd' }
 	| Hello
 	/** `rtt`: the round trip lately in ms, 0 = not known yet. */
-	| { t: 'ping'; s: number; rtt: number }
+	| { t: 'ping'; s: number; rtt: number; ack?: number; samples?: number }
+	| { t: 'inputMark'; id: number }
 	| { t: 'clip'; d: string }
 	| { t: 'clipFiles'; d: { path: string; dir: boolean }[] }
 	| { t: 'clipHtml'; d: string; text: string | null }
@@ -215,6 +228,13 @@ export interface StripeFrame {
 }
 
 export interface Stats {
+	transport: 'TCP' | 'QUIC';
+	udpRttMs: number;
+	ackMs: number;
+	inputMs: number;
+	pending: number;
+	recovered: number;
+	retries: number;
 	t: 'stats';
 	fps: number;
 	/** Sound packets a second; none while the desktop is silent. */
@@ -247,6 +267,7 @@ export interface Passes {
 	ticket: string | null;
 }
 export interface Measured {
+	udp?: number;
 	/** The usual round trip (ms); null if the way doesn't work. */
 	rtt: number | null;
 	/** What ways are compared by: rtt, and what comes late. */
@@ -282,7 +303,10 @@ export type FromWorker =
 	| { t: 'clipImage'; buf: ArrayBuffer }
 	| { t: 'log'; s: string }
 	| Stats
-	| Exclude<ServerMessage, { t: 'ping' } | { t: 'close' }>;
+	| Exclude<
+			ServerMessage,
+			{ t: 'inputMark' | 'ping' | 'close' | 'wtStart' | 'wtEnd' | 'wtOffer' }
+	  >;
 
 /** Page -> worker. */
 export type ToWorker =

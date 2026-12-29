@@ -9,6 +9,7 @@ const KEYS: Key[] = [
 	['Ctrl+X', 0x78, 'ctrl'],
 	['Ctrl+C', 0x63, 'ctrl'],
 	['Ctrl+V', 0x76, 'ctrl'],
+	['Shift+←', 0xff51, 'shift'],
 	['Esc', 0xff1b],
 	['Tab', 0xff09],
 	['Ctrl', 0, 'ctrl'],

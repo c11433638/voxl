@@ -18,6 +18,9 @@ Server:
   --tls                         serve HTTPS with a self-signed certificate, made once
                                 and kept (VOXL_TLS_DIR, else %LOCALAPPDATA%\\voxl or
                                 ~/.config/voxl)
+  --wt-bind IP:PORT             optional WebTransport UDP listener ($VOXL_WT_BIND)
+  --wt-cert, --wt-key           optional PEM chain and key (default: pinned ephemeral certificate)
+  --wt-origins LIST             public HTTPS origins, comma separated ($VOXL_WT_ORIGINS)
   --tls-cert, --tls-key         serve HTTPS with this PEM certificate chain and key
 
 Login:

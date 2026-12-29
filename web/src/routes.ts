@@ -3,6 +3,8 @@
 // time, measures all of them meanwhile, and moves over if another is clearly better.
 import type { Measured, Passes, Route, RoutesSetup, Ways } from './protocol';
 
+import { probeQuic } from './transport';
+
 const PINGS = 10;
 const PING_EVERY_MS = 150;
 /** As long as a way may take to connect, and then for an answer. */
@@ -121,6 +123,24 @@ export function createChooser(o: {
 	let due = Infinity;
 	let last = -Infinity;
 	let measuring = false;
+	let udpOrigins: string[] = [];
+	let pin: number[] | null = null;
+	async function both(r: Route, p: Passes) {
+		const origin = new URL(r.url).origin;
+		if (!udpOrigins.includes(origin)) return measure(r, p);
+		const [tcp, times] = await Promise.all([
+			measure(r, p),
+			probeQuic(origin, pin, p.pass, p.proof).catch((): number[] => []),
+		]);
+		if (tcp.score === null || times.length < 4) return tcp;
+		// What is lost of the picture is there again after about another round trip.
+		const usual = rate(times).rtt;
+		while (times.length < 6) times.push(2 * usual + 50);
+		const udp = rate(times);
+		// Input still goes through TCP. Account for both paths, weighting
+		// the picture twice as much as control traffic.
+		return { ...tcp, udp: udp.rtt, score: (tcp.score + 2 * udp.score) / 3 };
+	}
 	/** The page just opened or came back: moving now disturbs nobody. */
 	let fresh = true;
 	/** Was better the last time. */
@@ -170,7 +190,7 @@ export function createChooser(o: {
 		measuring = true;
 		report();
 		const now = passes;
-		const results = await Promise.all(list.map((r) => measure(r, now)));
+		const results = await Promise.all(list.map((r) => both(r, now)));
 		measuring = false;
 		last = performance.now();
 		// With all of them silent it is this device that is offline.
@@ -222,6 +242,10 @@ export function createChooser(o: {
 	return {
 		own,
 		ticket: () => passes?.ticket ?? null,
+		quic(origins: string[], hash: number[] | null) {
+			udpOrigins = origins;
+			pin = hash;
+		},
 		/** From the page: at the start what it remembers, then what the server says. */
 		set(m: RoutesSetup) {
 			const list = m.routes.some((r) => r.url === own.url)

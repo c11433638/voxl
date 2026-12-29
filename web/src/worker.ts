@@ -14,6 +14,7 @@ import type {
 	ToWorker,
 	VideoHeader,
 } from './protocol';
+import { MediaLink, VideoTiming } from './transport';
 import { createChooser, socketUrl } from './routes';
 import type { Chooser } from './routes';
 
@@ -21,6 +22,47 @@ declare const self: DedicatedWorkerGlobalScope;
 
 const noDraw = /nodraw/.test(self.location.search);
 let presentToMain = false;
+let media: MediaLink | null = null;
+let timing = new VideoTiming();
+let probe = 0;
+let sentAt = -Infinity;
+let markedAt = Infinity;
+let inputMs = 0;
+let ackMs = 0;
+let ackAt = -Infinity;
+let ignoreAckUntil = 0;
+let generation = 0;
+function inputMark(id: number) {
+	if (id === probe) markedAt = performance.now();
+}
+function switched() {
+	const now = performance.now();
+	timing.switched(now);
+	resetStats(now);
+	st.dropped = 0;
+	generation++;
+	ignoreAckUntil = now + 500;
+	markedAt = Infinity;
+	sentAt = ackAt = -Infinity;
+	inputMs = ackMs = 0;
+	probe++;
+}
+let retryMedia: ReturnType<typeof setTimeout> | undefined;
+function retryLater() {
+	clearTimeout(retryMedia);
+	retryMedia = setTimeout(() => {
+		if (!wantVideo || waits) {
+			retryLater();
+			return;
+		}
+		if (timing.preferTcp()) {
+			retryMedia = setTimeout(() => {
+				if (!media && wantVideo && !waits) send('wt,1');
+				else if (!media) retryLater();
+			}, 90000);
+		} else if (!media) send('wt,1');
+	}, 30000);
+}
 let ws: WebSocket | null = null;
 let url = '';
 let canvas: OffscreenCanvas | null = null;
@@ -89,6 +131,7 @@ interface StripeState {
 	ids: Map<number, number>;
 }
 interface PendingFrame {
+	generation: number;
 	need: number;
 	head: VideoHeader;
 	got: StripeFrame[];
@@ -240,9 +283,16 @@ function dial(route: Route): WebSocket {
 		if (typeof e.data === 'string') return onText(e.data);
 		const b = new Uint8Array(e.data);
 		switch (b[0]) {
+			case Bin.Repair:
+				if (b.length > 5)
+					media?.repair(new DataView(e.data).getUint32(1), b.subarray(5));
+				break;
 			case Bin.Video:
 				works();
 				onVideo(b);
+				break;
+			case Bin.Audio:
+				if (!waits && !muted && !media?.active) onAudio(b);
 				break;
 			case Bin.Cursor:
 				post({ t: 'cursor', buf: e.data }, [e.data]);
@@ -263,6 +313,12 @@ function closed(
 	next: WebSocket | null = null,
 	planned = false
 ) {
+	clearTimeout(retryMedia);
+	timing = new VideoTiming();
+	st.rttMs = 0;
+	switched();
+	media?.close();
+	media = null;
 	const was = ws && over.get(ws);
 	ws = next ?? [...spares][0] ?? moving;
 	if (ws) spares.delete(ws);
@@ -324,18 +380,38 @@ setInterval(() => {
 }, 500);
 
 function connectSound() {
+	if (media?.active) {
+		const on = wantAudio && !muted;
+		send(cmd.audio(on));
+		const old = soundWs;
+		if (!on || old?.readyState !== WebSocket.OPEN) dropSoundWs();
+		// It plays on until the server knows both.
+		else setTimeout(() => old.send(cmd.audio(false)), 200);
+		return;
+	}
 	if (!wantAudio || muted || ws?.readyState !== WebSocket.OPEN) return;
 	if (soundWs && soundWs.readyState < WebSocket.CLOSING) return;
 	const sock = socket(over.get(ws)!, true);
 	soundWs = sock;
 	sock.binaryType = 'arraybuffer';
-	sock.addEventListener('open', () => sock.send(cmd.audio(true)));
+	sock.addEventListener('open', () => {
+		sock.send(cmd.audio(true));
+		// After QUIC the sound went on over the main connection until here.
+		if (soundWs === sock && !media?.active) send(cmd.audio(false));
+	});
 	sock.addEventListener('close', () => setTimeout(connectSound, 1000));
 	sock.addEventListener('message', (e: MessageEvent<string | ArrayBuffer>) => {
-		if (typeof e.data === 'string') return;
+		if (typeof e.data === 'string' || soundWs !== sock || waits) return;
 		const b = new Uint8Array(e.data);
 		if (b[0] === Bin.Audio) onAudio(b);
 	});
+}
+
+/** The sound comes over QUIC now. */
+function dropSoundWs() {
+	const old = soundWs;
+	soundWs = null;
+	old?.close();
 }
 
 function onText(s: string) {
@@ -345,7 +421,81 @@ function onText(s: string) {
 	} catch {
 		return;
 	}
+	if (m.t === 'wtOffer') {
+		if (!ws || new URL(url).searchParams.get('transport') === 'tcp') return;
+		const origin = new URL(over.get(ws)!.url).origin;
+		if (typeof WebTransport === 'undefined') {
+			if (m.origins.includes(origin)) send('wtlog,webtransport-unavailable');
+			return;
+		}
+		chooser.quic(m.origins, m.pin);
+		if (!m.origins.includes(origin) || media) return;
+		try {
+			media = new MediaLink(origin, m.token, m.pin, {
+				video: (b) => {
+					works();
+					onVideo(b);
+				},
+				audio: (b) => {
+					dropSoundWs();
+					if (!waits && !muted) onAudio(b);
+				},
+				hello: onText,
+				mark: inputMark,
+				send,
+				recovery: m.recovery,
+				tcpRtt: m.tcpRepair ? () => st.rttMs : undefined,
+				failed: (reason) => {
+					send('wtlog,' + reason);
+					post({ t: 'log', s: 'QUIC ' + reason });
+					media = null;
+					retryLater();
+					send('wt,0');
+					connectSound();
+				},
+			});
+		} catch {
+			retryLater();
+			send('wtlog,constructor-error');
+			send('wt,0');
+		}
+		return;
+	}
+	if (m.t === 'wtStart') {
+		if (!media) {
+			send('wt,0');
+			return;
+		}
+		switched();
+		media.start();
+		connectSound();
+		return;
+	}
+	if (m.t === 'wtEnd') {
+		switched();
+		retryLater();
+		media?.close(true);
+		media = null;
+		resetDecoder();
+		connectSound();
+		return;
+	}
+	if (m.t === 'inputMark') {
+		inputMark(m.id);
+		return;
+	}
 	if (m.t === 'ping') {
+		const now = performance.now();
+		if (now >= ignoreAckUntil && m.samples && m.ack) {
+			ackMs = m.ack;
+			ackAt = now;
+			if (
+				wantVideo &&
+				!waits &&
+				timing.sample(now, !!media?.active, ackMs, m.samples, m.rtt)
+			)
+				media?.preferTcp();
+		}
 		send(cmd.pong(m.s));
 		st.rttMs = m.rtt;
 		chooser.rtt(m.rtt);
@@ -536,13 +686,21 @@ function flush() {
 					kept.delete(g.i);
 				}
 				show([...kept.values(), ...f.got]);
+				if (!still && f.got.length === parts && f.t0 >= markedAt) {
+					const elapsed = performance.now() - sentAt;
+					inputMs = elapsed < 2000 ? Math.round(elapsed) : 0;
+					markedAt = Infinity;
+				}
 				kept.clear();
 			}
 			if (f.got.length === parts) shown = id;
 		}
 		send(cmd.ack(id));
-		st.frames++;
-		st.decodeMs += performance.now() - f.t0;
+		if (f.generation === generation) {
+			st.frames++;
+			st.decodeMs += performance.now() - f.t0;
+			st.pipeMs += f.head.pipe / 10;
+		}
 	}
 }
 
@@ -552,10 +710,9 @@ function onVideo(b: Uint8Array) {
 	st.bytes += b.length;
 	let f = frames.get(h.frame);
 	if (!f) {
-		f = { need: h.parts, head: h, got: [], t0: performance.now() };
+		f = { generation, need: h.parts, head: h, got: [], t0: performance.now() };
 		frames.set(h.frame, f);
 		order.push(h.frame);
-		st.pipeMs += h.pipe / 10;
 	}
 	const sd = stripeState(h.stripe);
 	if (sd.waitingKey && !h.key) {
@@ -658,9 +815,17 @@ setInterval(() => {
 	if (kept.size && performance.now() - keptAt > KEEP_MS) release(true);
 	const now = performance.now();
 	const dt = (now - st.lastReport) / 1000;
+	if (dt < 0.2) return;
 	const n = st.frames;
 	const stats: Stats = {
 		t: 'stats',
+		transport: media?.active ? 'QUIC' : 'TCP',
+		udpRttMs: media?.rtt ?? 0,
+		ackMs: now - ackAt < 2000 ? ackMs : 0,
+		inputMs: now - sentAt < 5000 ? inputMs : 0,
+		pending: media?.pending ?? 0,
+		recovered: media?.recovered ?? 0,
+		retries: media?.retries ?? 0,
 		fps: n / dt,
 		sound: st.sound / dt,
 		kbps: (st.bytes * 8) / 1000 / dt,
@@ -673,13 +838,17 @@ setInterval(() => {
 		queue: order.length,
 	};
 	post(stats);
+	resetStats(now);
+}, 1000);
+
+function resetStats(now: number) {
 	st.frames = 0;
 	st.bytes = 0;
 	st.sound = 0;
 	st.decodeMs = 0;
 	st.pipeMs = 0;
 	st.lastReport = now;
-}, 1000);
+}
 
 self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 	const m = e.data;
@@ -708,11 +877,28 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 			break;
 		case 'send':
 			noteInput(m.d);
-			send(m.d);
+			if (!media?.input(m.d)) send(m.d);
+			// Sample at most one click, scroll or keystroke at a time.
+			if (
+				/^(b|k|t|sp),/.test(m.d) &&
+				wantVideo &&
+				!waits &&
+				performance.now() - sentAt > (inputMs ? 500 : 2000)
+			) {
+				sentAt = performance.now();
+				inputMs = 0;
+				markedAt = Infinity;
+				send('mark,' + ++probe);
+			}
 			break;
 		case 'sendBin':
 			used = performance.now();
-			if (ws && ws.readyState === WebSocket.OPEN) ws.send(m.d);
+			if (
+				!media?.microphone(new Uint8Array(m.d)) &&
+				ws &&
+				ws.readyState === WebSocket.OPEN
+			)
+				ws.send(m.d);
 			break;
 		case 'use':
 			inUse = performance.now();
@@ -736,8 +922,10 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 			break;
 		case 'audio':
 			muted = !m.on;
-			if (muted) soundWs?.close();
-			else connectSound();
+			if (muted && !media?.active) {
+				soundWs?.close();
+				send(cmd.audio(false));
+			} else connectSound();
 			break;
 		case 'connect':
 			wantSocket = m.on;
@@ -753,7 +941,8 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 			audioPort = m.port;
 			wantAudio = true;
 			m.port.addEventListener('message', (r: MessageEvent<SoundReport>) => {
-				if (soundWs?.readyState === WebSocket.OPEN)
+				if (media?.active) send(cmd.sound(r.data));
+				else if (soundWs?.readyState === WebSocket.OPEN)
 					soundWs.send(cmd.sound(r.data));
 			});
 			m.port.start();

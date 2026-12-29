@@ -13,6 +13,7 @@ export function createMic(app: App, sound: Audio) {
 	const btn = el<HTMLButtonElement>('mic-btn');
 	let on = false;
 	let starting = false;
+	let generation = 0;
 	let giveUp: number | undefined;
 	let stream: MediaStream | null = null;
 	let ctx: AudioContext | null = null;
@@ -104,12 +105,13 @@ export function createMic(app: App, sound: Audio) {
 
 	async function start() {
 		// Its permission question may still be open.
-		if (starting) return;
+		if (starting || app.waits || app.readOnly) return;
+		const attempt = ++generation;
 		starting = true;
 		sound.recording(true);
 		btn.classList.remove('err');
 		try {
-			stream = await navigator.mediaDevices.getUserMedia({
+			const acquired = await navigator.mediaDevices.getUserMedia({
 				audio: {
 					channelCount: 1,
 					echoCancellation: true,
@@ -117,11 +119,22 @@ export function createMic(app: App, sound: Audio) {
 					autoGainControl: true,
 				},
 			});
+			if (attempt !== generation) {
+				acquired.getTracks().forEach((t) => t.stop());
+				return;
+			}
+			stream = acquired;
 			// Unplugged, or its permission was taken back.
 			stream.getAudioTracks()[0].addEventListener('ended', stop);
 			ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
 			await ctx.audioWorklet.addModule(withVersion('mic.js'));
-			enc = await opusEncoder();
+			if (attempt !== generation) return;
+			const encoder = await opusEncoder();
+			if (attempt !== generation) {
+				encoder?.close();
+				return;
+			}
+			enc = encoder;
 			const node = new AudioWorkletNode(ctx, 'mic-capture', {
 				numberOfInputs: 1,
 				numberOfOutputs: 0,
@@ -135,9 +148,11 @@ export function createMic(app: App, sound: Audio) {
 			node.port.start();
 			ctx.createMediaStreamSource(stream).connect(node);
 			if (ctx.state !== 'running') await ctx.resume();
+			if (attempt !== generation) return;
 			on = true;
 			app.send(cmd.mic(true));
 		} catch (err) {
+			if (attempt !== generation) return;
 			console.warn('[voxl] microphone unavailable', err);
 			stop();
 			btn.classList.add('err');
@@ -147,14 +162,16 @@ export function createMic(app: App, sound: Audio) {
 					: '没有可用的麦克风';
 			// Phones have put the button out of sight again (home.ts).
 			if (app.tools.classList.contains('touch')) notice(`${btn.title}。`);
+		} finally {
+			starting = false;
 		}
-		starting = false;
 		// iPhones interrupt the sound when the microphone goes on or off.
 		void sound.start();
 		show();
 	}
 
 	function stop() {
+		generation++;
 		clearTimeout(giveUp);
 		const live = !!stream;
 		if (on) app.send(cmd.mic(false));
