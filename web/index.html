@@ -972,6 +972,38 @@
 				height: 16px;
 				margin-bottom: 0;
 			}
+			#file-source {
+				width: min(19rem, 78vw);
+				padding: 20px;
+				border: 1px solid #ffffff30;
+				border-radius: 18px;
+				background: #192435;
+				color: white;
+				font: 600 17px/1.5 var(--font);
+			}
+			#file-source::backdrop {
+				background: #060d1880;
+			}
+			#source-name {
+				display: block;
+				overflow-wrap: anywhere;
+				color: #c2d1e5;
+				font-size: 14px;
+				font-weight: 400;
+			}
+			#file-source button {
+				display: block;
+				width: 100%;
+				margin-top: 12px;
+				border: 0;
+				border-radius: 10px;
+				background: #32445c;
+				color: white;
+				font: 500 16px/46px var(--font);
+			}
+			#file-source #file-local {
+				background: #2369b6;
+			}
 			#drop-toast {
 				position: fixed;
 				left: 50%;
@@ -2098,6 +2130,13 @@
 				</div>
 			</div>
 		</div>
+		<dialog id="file-source" aria-labelledby="source-title">
+			<span id="source-title">从哪里选择文件？</span>
+			<bdi id="source-name"></bdi>
+			<button id="file-local" type="button">从本机选择</button>
+			<button id="file-server" type="button">从服务器选择</button>
+		</dialog>
+		<input id="local-file" type="file" hidden />
 		<div id="drop-toast" role="status" hidden></div>
 		<div id="status">正在连接…</div>
 		<div id="stats"></div>

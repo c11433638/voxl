@@ -1,6 +1,7 @@
 // The settings button in the toolbar: scrolling, input, picture, common shortcuts and
 // the connection.
 import { cmd, type Stats, type Tuning, type TuningValues } from '../protocol';
+import { raiseKeyboard } from './autokeyboard';
 import type { App } from './app';
 import { el, installed } from './app';
 import { EDGE } from './touch';
@@ -325,8 +326,7 @@ export function setupSettings(
 	) =>
 		action(text, () => {
 			keyboard.chord(keysym, mods);
-			// Without bringing up the phone's keyboard, unless it is up already.
-			if (app.kbd.dataset.soft) keyboard.focus();
+			raiseKeyboard(app.kbd);
 		});
 	if (touch) {
 		check('点输入框自动弹键盘', prefs.autoKeyboard, (autoKeyboard) =>

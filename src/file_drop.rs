@@ -1,6 +1,6 @@
-//! One-shot file drop batches. Uploads remain available even if a batch expires or
-//! the intended receiver moves. A caller never supplies host paths to hand off.
-use crate::{files::UPLOAD_HEADER, server::AppState, xdnd};
+//! Regular drops stay in Files. Browser selections live only in a private
+//! staging directory tied to the original chooser batch.
+use crate::{files::UPLOAD_HEADER, server::AppState, staging::Directory, xdnd};
 use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
@@ -12,7 +12,7 @@ use std::{
     fs::Metadata,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
 
@@ -22,10 +22,11 @@ const MAX_BATCHES: usize = 64;
 const MAX_FILES: usize = 256;
 
 #[derive(Default)]
-pub(crate) struct Batches(parking_lot::Mutex<HashMap<String, Batch>>);
+pub(crate) struct Batches(Arc<parking_lot::Mutex<HashMap<String, Batch>>>);
 
 struct Batch {
     since: Instant,
+    staging: Option<Directory>,
     target: xdnd::Target,
     files: HashMap<String, SavedFile>,
 }
@@ -37,7 +38,7 @@ struct SavedFile {
 }
 
 impl SavedFile {
-    fn verified_path(self, root: &Path) -> Option<PathBuf> {
+    fn verified_path(&self, root: &Path) -> Option<PathBuf> {
         let canonical = self.path.canonicalize().ok()?;
         let metadata = canonical.metadata().ok()?;
         (canonical == self.path
@@ -49,7 +50,7 @@ impl SavedFile {
     }
 }
 
-fn nonce() -> Option<String> {
+pub(crate) fn nonce() -> Option<String> {
     use std::fmt::Write;
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).ok()?;
@@ -68,15 +69,40 @@ impl Batches {
         if batches.len() >= MAX_BATCHES {
             return None;
         }
+        let staging = if target.chooser.is_some() {
+            let dir = Directory::new()?;
+            let weak = Arc::downgrade(&self.0);
+            let key = id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(BATCH_TTL).await;
+                if let Some(batches) = weak.upgrade() {
+                    batches.lock().remove(&key);
+                }
+            });
+            Some(dir)
+        } else {
+            None
+        };
         batches.insert(
             id.clone(),
             Batch {
                 since: Instant::now(),
+                staging,
                 target,
                 files: HashMap::new(),
             },
         );
         Some(id)
+    }
+
+    /// Unknown batches must never silently fall back to permanent storage.
+    pub(crate) fn directory(&self, id: &str) -> Option<Option<PathBuf>> {
+        let batches = self.0.lock();
+        let batch = batches.get(id)?;
+        if batch.since.elapsed() >= BATCH_TTL {
+            return None;
+        }
+        Some(batch.staging.as_ref().map(|d| d.0.clone()))
     }
 
     pub(crate) fn record(&self, id: &str, path: PathBuf, metadata: &Metadata) -> Option<String> {
@@ -97,7 +123,11 @@ impl Batches {
         Some(receipt)
     }
 
-    fn claim(&self, id: &str, receipts: &[String]) -> Option<(xdnd::Target, Vec<SavedFile>)> {
+    fn claim(
+        &self,
+        id: &str,
+        receipts: &[String],
+    ) -> Option<(xdnd::Target, Vec<SavedFile>, Option<Directory>)> {
         let mut batch = self.0.lock().remove(id)?;
         if batch.since.elapsed() >= BATCH_TTL {
             return None;
@@ -106,20 +136,23 @@ impl Batches {
             .iter()
             .map(|receipt| batch.files.remove(receipt))
             .collect::<Option<Vec<_>>>()?;
-        Some((batch.target, files))
+        Some((batch.target, files, batch.staging))
     }
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Point {
-    x: i16,
-    y: i16,
+#[serde(untagged)]
+pub(crate) enum Destination {
+    Point { x: i16, y: i16 },
+    Chooser { chooser: u32 },
 }
 
 #[derive(Deserialize)]
 pub(crate) struct Handoff {
     batch: String,
     receipts: Vec<String>,
+    #[serde(default)]
+    auto_open: bool,
 }
 
 fn allowed(s: &AppState, headers: &HeaderMap) -> bool {
@@ -129,18 +162,25 @@ fn allowed(s: &AppState, headers: &HeaderMap) -> bool {
 pub(crate) async fn start(
     State(s): State<AppState>,
     headers: HeaderMap,
-    Json(point): Json<Point>,
+    Json(destination): Json<Destination>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     if !allowed(&s, &headers) {
         return Err(StatusCode::FORBIDDEN);
     }
     let w = s.hub.width.load(Ordering::Relaxed);
     let h = s.hub.height.load(Ordering::Relaxed);
-    if point.x < 0 || point.y < 0 || point.x as u32 >= w || point.y as u32 >= h {
-        return Err(StatusCode::BAD_REQUEST);
+    if let Destination::Point { x, y } = destination {
+        if x < 0 || y < 0 || x as u32 >= w || y as u32 >= h {
+            return Err(StatusCode::BAD_REQUEST);
+        }
     }
     let batch = tokio::task::spawn_blocking(move || {
-        let target = xdnd::capture_target(s.display.as_deref(), point.x, point.y)?;
+        let target = match destination {
+            Destination::Point { x, y } => xdnd::capture_target(s.display.as_deref(), x, y)?,
+            Destination::Chooser { chooser } => {
+                xdnd::chooser_target(s.display.as_deref(), chooser)?
+            }
+        };
         s.files.drops.start(target)
     })
     .await
@@ -159,7 +199,7 @@ pub(crate) async fn finish(
     if req.receipts.len() > MAX_FILES {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let (target, files) = s
+    let (target, files, staging) = s
         .files
         .drops
         .claim(&req.batch, &req.receipts)
@@ -170,16 +210,40 @@ pub(crate) async fn finish(
     // One XDnD selection per display. Don't queue stale drop coordinates.
     static DROP: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let permit = DROP.try_acquire().map_err(|_| StatusCode::CONFLICT)?;
-    let dropped = tokio::task::spawn_blocking(move || {
+    let root = staging
+        .as_ref()
+        .map_or_else(|| s.files.root.clone(), |d| d.0.clone());
+    let (dropped, opened) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        if let (true, Some(window), [file]) = (req.auto_open, target.chooser, files.as_slice()) {
+            if crate::chooser::activate(&s, window, &file.path, None, || {
+                file.verified_path(&root).is_some()
+            }) == Some(true)
+            {
+                return Some((true, true));
+            }
+        }
         let paths = files
             .into_iter()
-            .map(|file| file.verified_path(&s.files.root))
+            .map(|file| file.verified_path(&root))
             .collect::<Option<Vec<_>>>()?;
-        xdnd::drop_files(s.display.as_deref(), &paths, target)
+        xdnd::drop_files(s.display.as_deref(), &paths, target).map(|ok| (ok, false))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .unwrap_or(false);
-    Ok(Json(serde_json::json!({ "dropped": dropped })))
+    .unwrap_or_default();
+    // Chrome may read the file again when the form is submitted after preview.
+    if dropped {
+        if let Some(tmp) = staging {
+            tokio::spawn(async move {
+                tokio::time::sleep(BATCH_TTL).await;
+                drop(tmp);
+            });
+        }
+    }
+    let mut result = serde_json::json!({ "dropped": dropped });
+    if opened {
+        result["opened"] = true.into();
+    }
+    Ok(Json(result))
 }

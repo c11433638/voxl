@@ -13,6 +13,8 @@ mod away;
 mod browser;
 #[cfg(target_os = "linux")]
 mod capture;
+#[cfg(target_os = "linux")]
+mod chooser;
 mod convert;
 #[cfg(target_os = "linux")]
 mod corners;
@@ -59,6 +61,8 @@ mod server;
 #[cfg(target_os = "linux")]
 mod shortcuts;
 mod small;
+#[cfg(target_os = "linux")]
+mod staging;
 mod tls;
 mod transport;
 mod tuning;
@@ -338,6 +342,8 @@ async fn serve(a: HashMap<String, String>) {
     let files = std::sync::Arc::new(files::Files {
         #[cfg(target_os = "linux")]
         drops: Default::default(),
+        #[cfg(target_os = "linux")]
+        staged: Default::default(),
         chunked: Default::default(),
         downloads: Default::default(),
         root,
@@ -392,7 +398,7 @@ async fn serve(a: HashMap<String, String>) {
         }
         extra.insert(
             "files".into(),
-            serde_json::json!({"upload": files.upload, "download": files.download, "dir": files.default_dir, "drop": cfg!(target_os = "linux") && files.upload}),
+            serde_json::json!({"upload": files.upload, "download": files.download, "dir": files.default_dir, "drop": cfg!(target_os = "linux") && files.upload, "save": cfg!(target_os = "linux") && files.download}),
         );
         if resize_on {
             extra.insert(

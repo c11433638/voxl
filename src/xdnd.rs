@@ -142,6 +142,7 @@ pub(crate) struct Target {
     y: i16,
     root: u32,
     recipient: Recipient,
+    pub(crate) chooser: Option<u32>,
 }
 
 pub(crate) fn capture_target(display: Option<&str>, x: i16, y: i16) -> Option<Target> {
@@ -155,7 +156,34 @@ pub(crate) fn capture_target(display: Option<&str>, x: i16, y: i16) -> Option<Ta
         y,
         root,
         recipient,
+        chooser: None,
     })
+}
+
+/// Drop on the file list, away from the GTK places sidebar.
+pub(crate) fn chooser_target(display: Option<&str>, window: u32) -> Option<Target> {
+    let w = crate::windows::Windows::open(display).ok()?;
+    if w.chrome_chooser()? != window {
+        return None;
+    }
+    let g = w.conn.get_geometry(window).ok()?.reply().ok()?;
+    let p = w
+        .conn
+        .translate_coordinates(
+            window,
+            w.root,
+            (u32::from(g.width) * 2 / 3) as i16,
+            (g.height / 2) as i16,
+        )
+        .ok()?
+        .reply()
+        .ok()?;
+    let mut target = capture_target(display, p.dst_x, p.dst_y)?;
+    if target.recipient.0 != window {
+        return None;
+    }
+    target.chooser = Some(window);
+    Some(target)
 }
 
 fn intern(conn: &RustConnection, name: &str) -> Option<u32> {
@@ -194,6 +222,10 @@ pub(crate) fn drop_files(
     paths: &[PathBuf],
     intended: Target,
 ) -> Option<bool> {
+    let intended = match intended.chooser {
+        Some(window) => chooser_target(display, window)?,
+        None => intended,
+    };
     let (conn, screen) = RustConnection::connect(display).ok()?;
     let root = conn.setup().roots[screen].root;
     let Target {

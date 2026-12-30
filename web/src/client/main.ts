@@ -127,7 +127,10 @@ function main() {
 	const pointer = setupPointer(app, zoom, onInteract, {
 		back: () => swipes.back(),
 		forward: () => swipes.forward(),
-		tapped: (x, y) => autoKeyboard.tapped(x, y),
+		tapped: (x, y) => {
+			autoKeyboard.tapped(x, y);
+			files.checkChooser();
+		},
 		selecting: () => selection.begin(),
 		hold: (answer) => selection.hold(answer),
 		selected: (from, x, y, held) => selection.ended(from, x, y, held),
@@ -266,6 +269,9 @@ function main() {
 				break;
 			case 'clipImage':
 				clipboard.onRemoteImage(m.buf);
+				break;
+			case 'chooser':
+				files.offerChooser(m.window, m.save);
 				break;
 			case 'field':
 				autoKeyboard.answer(m.n, m.on);

@@ -10,7 +10,7 @@ import { fileUrl, pause, randomId } from './transfer';
 
 export interface Wanted {
 	/** `clip-download`: a file on the desktop's clipboard, by its whole path. */
-	op: 'download' | 'clip-download';
+	op: 'download' | 'clip-download' | 'browser-download';
 	path: string;
 	name: string;
 	dir: boolean;
