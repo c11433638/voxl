@@ -160,6 +160,28 @@ pub(crate) fn capture_target(display: Option<&str>, x: i16, y: i16) -> Option<Ta
     })
 }
 
+fn chooser_drop_point(
+    origin_x: i16,
+    origin_y: i16,
+    width: u16,
+    height: u16,
+    root_width: u16,
+    root_height: u16,
+) -> Option<(i16, i16)> {
+    let left = i32::from(origin_x).max(0);
+    let right = (i32::from(origin_x) + i32::from(width)).min(i32::from(root_width));
+    let top = i32::from(origin_y).max(0);
+    let bottom = (i32::from(origin_y) + i32::from(height)).min(i32::from(root_height));
+    if left >= right || top >= bottom {
+        return None;
+    }
+    let visible_w = right - left;
+    let visible_h = bottom - top;
+    let x = left + (visible_w * 2 / 3).min(visible_w - 1);
+    let y = top + visible_h / 2;
+    Some((i16::try_from(x).ok()?, i16::try_from(y).ok()?))
+}
+
 /// Drop on the file list, away from the GTK places sidebar.
 pub(crate) fn chooser_target(display: Option<&str>, window: u32) -> Option<Target> {
     let w = crate::windows::Windows::open(display).ok()?;
@@ -167,18 +189,22 @@ pub(crate) fn chooser_target(display: Option<&str>, window: u32) -> Option<Targe
         return None;
     }
     let g = w.conn.get_geometry(window).ok()?.reply().ok()?;
-    let p = w
+    let root_g = w.conn.get_geometry(w.root).ok()?.reply().ok()?;
+    let origin = w
         .conn
-        .translate_coordinates(
-            window,
-            w.root,
-            (u32::from(g.width) * 2 / 3) as i16,
-            (g.height / 2) as i16,
-        )
+        .translate_coordinates(window, w.root, 0, 0)
         .ok()?
         .reply()
         .ok()?;
-    let mut target = capture_target(display, p.dst_x, p.dst_y)?;
+    let (x, y) = chooser_drop_point(
+        origin.dst_x,
+        origin.dst_y,
+        g.width,
+        g.height,
+        root_g.width,
+        root_g.height,
+    )?;
+    let mut target = capture_target(display, x, y)?;
     if target.recipient.0 != window {
         return None;
     }
@@ -527,5 +553,22 @@ mod tests {
             terminal_path_arguments(&["/uploads/line\nbreak".into()]),
             None
         );
+    }
+
+    #[test]
+    fn clamps_chooser_drop_point_to_visible_screen() {
+        assert_eq!(
+            chooser_drop_point(100, 50, 900, 600, 1920, 1080),
+            Some((700, 350))
+        );
+        assert_eq!(
+            chooser_drop_point(5, 218, 1600, 849, 640, 1286),
+            Some((428, 642))
+        );
+        assert_eq!(
+            chooser_drop_point(-200, -100, 600, 500, 640, 1286),
+            Some((266, 200))
+        );
+        assert_eq!(chooser_drop_point(640, 0, 400, 400, 640, 1286), None);
     }
 }
