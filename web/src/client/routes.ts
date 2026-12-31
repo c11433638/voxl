@@ -117,7 +117,9 @@ export function createRoutes(post: (m: ToWorker) => void) {
 	const own = new URL('./', location.href).href;
 	// A diagnostic link can stay on its own origin without overwriting
 	// this device's saved routing preference or measurements.
-	const direct = new URLSearchParams(location.search).get('route') === 'direct';
+	const direct =
+		/\/w\/[2-8]\/$/.test(location.pathname) ||
+		new URLSearchParams(location.search).get('route') === 'direct';
 	const kept = load();
 	let { routes, passes, fixed, found } = kept;
 	let keep = true;

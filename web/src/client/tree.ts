@@ -79,13 +79,24 @@ function when(t: number) {
 }
 
 /** Which folders were open, for the next time. */
-const KEY = 'voxl-files-open';
+const KEY =
+	'voxl-files-open' + (location.pathname === '/' ? '' : location.pathname);
 function saved(): string[] {
 	try {
 		const list: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]');
 		if (Array.isArray(list)) return list.filter((p) => typeof p === 'string');
 	} catch {}
 	return [];
+}
+
+function button(cls: string, icon: string, title: string) {
+	const b = document.createElement('button');
+	b.type = 'button';
+	b.className = `ib sm ${cls}`;
+	b.title = title;
+	b.setAttribute('aria-label', title);
+	b.innerHTML = icon;
+	return b;
 }
 
 export function createTree(o: Options) {
@@ -193,15 +204,6 @@ export function createTree(o: Options) {
 		}
 	}
 
-	function button(cls: string, icon: string, title: string) {
-		const b = document.createElement('button');
-		b.type = 'button';
-		b.className = `ib sm ${cls}`;
-		b.title = title;
-		b.setAttribute('aria-label', title);
-		b.innerHTML = icon;
-		return b;
-	}
 	function newRow({ path, entry, text }: Line) {
 		const row = document.createElement('div');
 		if (!entry) {

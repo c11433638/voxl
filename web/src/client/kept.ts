@@ -19,6 +19,21 @@ export async function dropPage() {
 	if (can) await caches.delete(KEPT).catch(() => {});
 }
 
+/** A unique navigation skips both the installed app shell and the HTTP cache. */
+export async function hardRefresh() {
+	const url = new URL(location.href);
+	const nonce = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
+		b.toString(16).padStart(2, '0')
+	).join('');
+	url.search += (url.search ? '&' : '?') + '_voxl_refresh=' + nonce;
+	try {
+		await (await caches.open(KEPT)).delete('./');
+	} catch {
+		// CacheStorage can be unavailable on HTTP or in private browsing.
+	}
+	location.replace(url.href);
+}
+
 /** Keeps the page from now on, unless it is already. Not before the page is connected, so
  * that only one that works is kept. */
 export async function keepPage() {

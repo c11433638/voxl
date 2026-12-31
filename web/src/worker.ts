@@ -641,10 +641,11 @@ function makeDecoder(i: number, codec: string): VideoDecoder {
 	return dec;
 }
 
-function show(parts: StripeFrame[]) {
+function show(parts: StripeFrame[], changed = true) {
+	if (!presentToMain && changed && parts.length) post({ t: 'painted' });
 	if (presentToMain)
 		post(
-			{ t: 'frames', parts },
+			{ t: 'frames', parts, changed },
 			parts.map((g) => g.frame)
 		);
 	else
@@ -685,7 +686,7 @@ function flush() {
 					kept.get(g.i)?.frame.close();
 					kept.delete(g.i);
 				}
-				show([...kept.values(), ...f.got]);
+				show([...kept.values(), ...f.got], !still || shown < id - still);
 				if (!still && f.got.length === parts && f.t0 >= markedAt) {
 					const elapsed = performance.now() - sentAt;
 					inputMs = elapsed < 2000 ? Math.round(elapsed) : 0;
@@ -950,7 +951,10 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
 			break;
 	}
 });
-self.addEventListener('online', () => chooser?.again());
+self.addEventListener('online', () => {
+	chooser?.again();
+	if (chooser) connect();
+});
 (
 	self.navigator as WorkerNavigator & { connection?: EventTarget }
 ).connection?.addEventListener('change', () => chooser?.again());

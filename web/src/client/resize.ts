@@ -57,6 +57,7 @@ export function createResize(app: App) {
 		return [Math.round(full.w * s), Math.round(full.h * s)];
 	}
 	function send() {
+		if (document.querySelector('dialog.local-sheet[open]')) return;
 		if (held.size || !scale || !window.innerWidth || !window.innerHeight)
 			return;
 		if (phoneOnly && !isPhone && !prefs.follow) return;
@@ -137,7 +138,7 @@ export function createResize(app: App) {
 		},
 		/** While a video plays in the phone's player, however the phone is held, or while it
 		 * is another device's turn. */
-		hold(why: 'player' | 'turn', on: boolean) {
+		hold(why: 'player' | 'turn' | 'terminal', on: boolean) {
 			if (held.has(why) === on) return;
 			if (on) held.add(why);
 			else held.delete(why);

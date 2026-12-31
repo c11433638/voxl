@@ -1,5 +1,7 @@
+import { setupRelay } from './relay';
 // Main thread: layout, input capture, cursor, clipboard, files, microphone and audio.
 // Video decode/paint and the socket live in the worker (worker.ts).
+import { restoreWorkspace } from './workspaces';
 import { cmd } from '../protocol';
 import type { FromWorker, ToWorker } from '../protocol';
 import type { App } from './app';
@@ -30,6 +32,7 @@ import { setupSoftKeys } from './softkeys';
 import { setupToolbar } from './toolbar';
 import { setupUpright } from './upright';
 import { createVideo } from './video';
+import { setupTerminal } from './terminal';
 import { createTurns } from './turns';
 import { createWatch } from './watch';
 import { createZoom } from './zoom';
@@ -117,6 +120,7 @@ function main() {
 		zoom.fit();
 	});
 	const clipboard = createClipboard(app);
+	const relay = setupRelay();
 	const audio = createAudio(app);
 	// Browsers only allow audio and clipboard writes after a user gesture.
 	const onInteract = () => {
@@ -145,6 +149,9 @@ function main() {
 	const settings = setupSettings(app, keyboard, session, resize, push, routes);
 	const hideKeyboard = setupSoftKeys(app, keyboard, pointer.depth);
 	const home = setupHome(app);
+	const terminal = setupTerminal(app, wsUrl.searchParams.get('page')!);
+	let reconnect: ReturnType<typeof setTimeout> | undefined;
+	let connected = false;
 	const selection = setupSelection(app, keyboard, clipboard);
 	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
 	const files = createFiles(app);
@@ -159,7 +166,12 @@ function main() {
 	});
 	const turns = createTurns(app, (waits) => {
 		resize.hold('turn', waits);
-		if (waits) mic.stop();
+		settings.windows.claim();
+		settings.layer.changed();
+		if (waits) {
+			mic.stop();
+			terminal.pause();
+		}
 		// Typing goes to the desktop at once; a phone would bring up its keyboard.
 		else if (matchMedia('(pointer: fine)').matches) keyboard.focus();
 	});
@@ -189,7 +201,10 @@ function main() {
 	function updateVisibility(force = false) {
 		const seen =
 			!document.hidden && window.innerWidth > 0 && window.innerHeight > 0;
-		const on = pictures && seen;
+		const on =
+			pictures &&
+			seen &&
+			!document.querySelector('#native-terminal[open]:not(.floating)');
 		const here = seen || watch.active();
 		if (on !== videoOn || here !== wasHere || force) {
 			videoOn = on;
@@ -206,12 +221,26 @@ function main() {
 		video.layout();
 		updateVisibility();
 	});
+	new MutationObserver(() => {
+		resize.hold(
+			'terminal',
+			!!document.querySelector('#native-terminal[open]:not(.floating)')
+		);
+		updateVisibility();
+	}).observe(el('native-terminal'), {
+		attributes: true,
+		attributeFilter: ['open', 'class'],
+	});
 	updateVisibility();
 
 	worker.addEventListener('message', (e: MessageEvent<FromWorker>) => {
 		const m = e.data;
 		switch (m.t) {
+			case 'painted':
+				settings.layer.changed();
+				break;
 			case 'frames':
+				if (m.changed) settings.layer.changed();
 				video.present(m.parts);
 				break;
 			case 'hello':
@@ -229,13 +258,22 @@ function main() {
 				updateDisplays(m.displays);
 				resize.setup(m.resize);
 				push.setup(m.push);
-				home.setup(!!m.home);
-				watch.setup(!!m.watch);
+				home.setup(!!m.home, m.workspaces ?? 1);
+				session.shared(!!m.workspaces);
+				relay(!!m.relay && !app.readOnly);
+				terminal.setup(!!m.terminal && !app.readOnly, !!m.files?.upload);
+				watch.setup(!!m.watch, !!m.home && !!m.files?.download);
 				selection.setup(!!m.home);
 				settings.setReadOnly(app.readOnly);
+				settings.desktop(!!m.home);
+				settings.layer.changed();
 				settings.setPush(!!m.push);
 				settings.setSize(m.w, m.h);
 				settings.setTuning(app.readOnly ? undefined : m.tuning, m.audio);
+				connected = true;
+				clearTimeout(reconnect);
+				reconnect = undefined;
+				statusEl.classList.remove('reconnecting');
 				statusEl.style.display = 'none';
 				void keepPage();
 				break;
@@ -244,11 +282,22 @@ function main() {
 					app.desk.w = 0;
 					mic.closed();
 					resize.closed();
+					settings.layer.reset();
+					settings.windows.closed();
 					// Going over to another way takes a moment only.
 					if (m.moving) break;
 					void session.checkLogin();
-					statusEl.style.display = '';
-					statusEl.textContent = '正在重新连接…';
+					if (!reconnect)
+						reconnect = setTimeout(
+							() => {
+								statusEl.classList.toggle('reconnecting', connected);
+								statusEl.style.display = '';
+								statusEl.textContent = navigator.onLine
+									? '正在重新连接…'
+									: '网络已断开，等待恢复…';
+							},
+							connected ? 650 : 0
+						);
 				}
 				if (m.s === 'open') updateVisibility(true);
 				break;
@@ -274,7 +323,7 @@ function main() {
 				files.offerChooser(m.window, m.save);
 				break;
 			case 'field':
-				autoKeyboard.answer(m.n, m.on);
+				autoKeyboard.answer(m.n, m.on, m.hint);
 				break;
 			case 'selected':
 				selection.answer(m);
@@ -316,4 +365,55 @@ function main() {
 	audio.start();
 }
 
-main();
+async function cli() {
+	const page = document.createElement('main');
+	page.className = 'cli-page';
+	const title = document.createElement('strong');
+	title.textContent = 'Voxl · 终端';
+	const link = document.createElement('a');
+	link.href = './';
+	link.textContent = '打开远程桌面 ↗';
+	const info = document.createElement('p');
+	info.textContent = '正在读取终端…';
+	const relay = setupRelay();
+	const terminal = setupTerminal(
+		{ desk: { w: 1, h: 1 }, waits: false },
+		'cli',
+		true
+	);
+	page.append(
+		title,
+		el('terminal-btn'),
+		el('terminal-overview'),
+		el('relay-btn'),
+		info,
+		link
+	);
+	for (const child of Array.from(document.body.children))
+		if (child.tagName !== 'DIALOG' && child instanceof HTMLElement)
+			child.hidden = true;
+	document.body.append(page);
+	document.body.style.background = '#0d131d';
+	try {
+		const response = await fetch('terminals', {
+			method: 'POST',
+			headers: { 'X-Voxl-Terminal': '1', 'Content-Type': 'application/json' },
+			body: JSON.stringify({ action: 'list' }),
+		});
+		if (!response.ok) throw new Error();
+		const data = await response.json();
+		relay(!!data.relay);
+		if (data.exclusive) {
+			info.textContent = '当前仅允许正在使用的桌面控制终端，请从桌面进入。';
+			return;
+		}
+		info.textContent = '仅连接终端，不加载桌面视频和音频。';
+		terminal.setup(true, !!data.uploadRoot);
+		if (!el<HTMLDialogElement>('native-terminal').open)
+			el('terminal-overview').click();
+	} catch {
+		info.textContent = '终端不可用，请检查登录和终端设置。';
+	}
+}
+if (location.pathname.endsWith('/cli')) void cli();
+else void restoreWorkspace().then((moving) => (moving ? undefined : main()));

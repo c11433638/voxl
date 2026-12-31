@@ -4,6 +4,7 @@
 import { cmd, type FilesConfig } from '../protocol';
 import type { App } from './app';
 import { el } from './app';
+import { notice } from './notice';
 import { createDownloads } from './download';
 import { bar, newRow, rowButton, size, status } from './rows';
 import { CHANGES, fileUrl, uploadFile } from './transfer';
@@ -51,10 +52,15 @@ const hasFiles = (e: DragEvent) =>
 async function readAll(
 	reader: FileSystemDirectoryReader
 ): Promise<FileSystemEntry[]> {
-	const batch = await new Promise<FileSystemEntry[]>((res, rej) =>
-		reader.readEntries(res, rej)
-	).catch(() => [] as FileSystemEntry[]);
-	return batch.length ? [...batch, ...(await readAll(reader))] : [];
+	const entries: FileSystemEntry[] = [];
+	for (;;) {
+		// eslint-disable-next-line no-await-in-loop -- readEntries advances one directory cursor.
+		const batch = await new Promise<FileSystemEntry[]>((res, rej) =>
+			reader.readEntries(res, rej)
+		);
+		if (!batch.length) return entries;
+		entries.push(...batch);
+	}
 }
 
 /** All files under a dropped entry, with their folder paths relative to its parent. */
@@ -62,13 +68,13 @@ async function walk(entry: FileSystemEntry): Promise<Picked[]> {
 	if (entry.isFile) {
 		const f = await new Promise<File>((res, rej) =>
 			(entry as FileSystemFileEntry).file(res, rej)
-		).catch(() => null);
+		);
 		const sub = entry.fullPath
 			.split('/')
 			.filter(Boolean)
 			.slice(0, -1)
 			.join('/');
-		return f ? [{ f, sub }] : [];
+		return [{ f, sub }];
 	}
 	if (!entry.isDirectory) return [];
 	const children = await readAll(
@@ -78,6 +84,22 @@ async function walk(entry: FileSystemEntry): Promise<Picked[]> {
 }
 
 const WAITING = '等待中…';
+
+function groupStatus(g: Group, current = 0) {
+	const pct = g.bytes ? ((g.sent + current) / g.bytes) * 100 : 100;
+	bar(g.row, pct / 100);
+	const n = `${g.done}/${g.files} 个文件`;
+	status(g.row, `${n} · ${Math.floor(pct)}%,共 ${size(g.bytes)}`);
+}
+function groupFinished(g: Group, dir: string) {
+	if (g.done + g.failed < g.files) return;
+	if (g.failed)
+		status(g.row, `${g.files} 个文件中有 ${g.failed} 个上传失败`, 'err');
+	else {
+		status(g.row, `已上传到 ${label(dir)}`, 'done');
+		setTimeout(() => g.row.remove(), 6000);
+	}
+}
 
 export function createFiles(app: App) {
 	const panel = el('files');
@@ -283,21 +305,6 @@ export function createFiles(app: App) {
 			});
 		}
 		void pump();
-	}
-	function groupStatus(g: Group, current = 0) {
-		const pct = g.bytes ? ((g.sent + current) / g.bytes) * 100 : 100;
-		bar(g.row, pct / 100);
-		const n = `${g.done}/${g.files} 个文件`;
-		status(g.row, `${n} · ${Math.floor(pct)}%,共 ${size(g.bytes)}`);
-	}
-	function groupFinished(g: Group, dir: string) {
-		if (g.done + g.failed < g.files) return;
-		if (g.failed)
-			status(g.row, `${g.files} 个文件中有 ${g.failed} 个上传失败`, 'err');
-		else {
-			status(g.row, `已上传到 ${label(dir)}`, 'done');
-			setTimeout(() => g.row.remove(), 6000);
-		}
 	}
 	async function finishDrop(batch: DropBatch) {
 		const failures = batch.failed ? ` · ${batch.failed} 个上传失败` : '';
@@ -513,8 +520,9 @@ export function createFiles(app: App) {
 			const point = dropPoint(e);
 			return point ? void dropUpload(plain, point, cfg.dir) : upload(plain);
 		}
-		void Promise.all(entries.map(walk)).then((found) =>
-			upload([...plain, ...found.flat()])
+		void Promise.all(entries.map(walk)).then(
+			(found) => upload([...plain, ...found.flat()]),
+			() => notice('部分文件无法读取，本次拖入的文件未上传，请检查权限后重试')
 		);
 	});
 
@@ -531,7 +539,8 @@ export function createFiles(app: App) {
 		for (const delay of [300, 1200, 3500, 8000, 16000, 30000])
 			checks.push(
 				setTimeout(() => {
-					if (!document.hidden && !app.waits) app.send(cmd.chooser);
+					if (!document.hidden && document.hasFocus() && !app.waits)
+						app.send(cmd.chooser);
 				}, delay)
 			);
 	}
@@ -545,10 +554,16 @@ export function createFiles(app: App) {
 	let offered = 0;
 	let picking = 0;
 	let saving: string | undefined;
+	let transfers = 0;
 	function choose(onDevice: boolean) {
 		source.close();
 		if (saving) {
-			void saveDownload(offered, saving, onDevice);
+			transfers++;
+			document.body.classList.add('workspace-transfer');
+			void saveDownload(offered, saving, onDevice).finally(() => {
+				if (--transfers === 0)
+					document.body.classList.remove('workspace-transfer');
+			});
 		} else if (onDevice) {
 			picking = offered;
 			inputLocal.click();

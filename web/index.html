@@ -504,6 +504,35 @@
 				color: var(--negative);
 			}
 
+			#status.reconnecting {
+				inset: auto auto 18px 50%;
+				transform: translateX(-50%);
+				border-radius: 18px;
+				padding: 7px 15px;
+				color: white;
+				background: #152132e8;
+				z-index: 5;
+				white-space: nowrap;
+			}
+			#tools .ib[hidden] {
+				display: none !important;
+			}
+			#home:not([hidden]) header {
+				justify-content: space-between;
+			}
+			#home .window-filter {
+				color: white;
+				background: #ffffff15;
+				border: 1px solid #ffffff42;
+				padding: 10px 14px;
+				border-radius: 10px;
+				font: inherit;
+				width: min(420px, 65vw);
+				margin: auto;
+			}
+			#home .h-card[hidden] {
+				display: none;
+			}
 			#status {
 				position: fixed;
 				inset: 0;
@@ -1417,6 +1446,88 @@
 				padding: 8px 0 calc(env(safe-area-inset-bottom, 0px) + 20px);
 				overflow: hidden auto;
 			}
+			.room-picker {
+				margin: 0 24px 16px;
+				padding: 14px;
+				border: 1px solid #ffffff24;
+				border-radius: 16px;
+				background: #101b2780;
+			}
+			.room-picker strong {
+				font-size: 15px;
+				margin-right: 12px;
+			}
+			.room-picker span {
+				font-size: 12px;
+				color: #b3c3d8;
+			}
+			.room-picker div {
+				display: grid;
+				grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+				gap: 8px;
+				margin-top: 10px;
+			}
+			#home .room-picker button {
+				background: #ffffff10;
+				border: 1px solid #ffffff1c;
+				border-radius: 10px;
+				min-height: 55px;
+				cursor: pointer;
+				font-weight: 600;
+			}
+			#home .room-picker button:hover {
+				background: #ffffff24;
+			}
+			#home .room-picker button[aria-pressed='true'] {
+				background: #185189;
+				border-color: #71bfff;
+			}
+			.room-picker details {
+				margin-top: 12px;
+				font-size: 13px;
+				color: #c3d8ee;
+			}
+			.room-picker summary { cursor: pointer; }
+			.room-picker details p { line-height: 1.6; margin: 8px 0; }
+			.room-picker details section section {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				gap: 6px;
+				padding: 7px 0;
+				border-top: 1px solid #ffffff1a;
+			}
+			.room-picker label { margin-right: auto; }
+			.room-picker select {
+				margin-left: 8px;
+				font: inherit;
+				border-radius: 8px;
+				border: 1px solid #ffffff30;
+				color: white;
+				background: #20354b;
+				padding: 7px;
+			}
+			#home .room-picker details button {
+				min-height: 34px;
+				padding: 0 10px;
+				font-size: 13px;
+			}
+			#home .room-picker details button:last-child { color: #ffb9ad; }
+			.room-picker small {
+				display: block;
+				color: #c3d8ee;
+				font-weight: 400;
+				margin-top: 3px;
+			}
+			@media (max-width: 600px) {
+				.room-picker {
+					margin: 0 12px 14px;
+				}
+				.room-picker span {
+					display: block;
+					margin-top: 4px;
+				}
+			}
 			.h-spaces {
 				display: flex;
 				gap: 8px;
@@ -1447,6 +1558,32 @@
 				padding: 24px 24px 12px;
 				overflow: auto hidden;
 				scrollbar-width: none;
+			}
+			@media (pointer: fine) {
+				#home .h-cards {
+					min-height: 180px;
+					flex-wrap: wrap;
+					overflow: visible;
+					align-items: start;
+					justify-content: center;
+				}
+				#home .h-card {
+					width: clamp(180px, 22vw, 340px);
+					max-width: none;
+				}
+				#home .h-view {
+					height: auto;
+					aspect-ratio: 16/10;
+				}
+				#home .h-view img:not(.h-icon) {
+					object-fit: contain;
+				}
+				#home .h-view .h-icon {
+					margin: 12% auto;
+				}
+				#home .h-card:hover .h-view {
+					outline: 2px solid #67b7ff;
+				}
 			}
 			.h-empty {
 				margin: auto;
@@ -1599,6 +1736,110 @@
 				.h-view .h-icon {
 					margin: 22% auto;
 				}
+			}
+			/* Phone sheet. Keep the two kinds of workspace selectors distinct. */
+			#home.phone-home {
+				--edge: 14px;
+				padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+				background: rgb(16 22 32 / 0.93);
+			}
+			#home.phone-home header {
+				display: grid;
+				grid-template-columns: 1fr auto;
+				align-items: center;
+				gap: 6px;
+				padding: max(6px, env(safe-area-inset-top, 0px)) var(--edge) 8px;
+			}
+			.phone-home .h-heading {
+				font-size: 16px;
+				padding-left: 2px;
+			}
+			#home.phone-home #home-close {
+				margin: 0;
+				background: radial-gradient(circle, #ffffff18 54%, transparent 56%);
+			}
+			#home #tools.touch {
+				grid-column: 1 / -1;
+				justify-content: center;
+				gap: 6px;
+				min-width: 0;
+			}
+			#home #tools.touch .ib {
+				flex: 0 0 calc((100% - 24px) / 5);
+				min-width: 0;
+				height: 62px;
+				border-radius: 13px;
+				white-space: nowrap;
+				background: #ffffff0d;
+			}
+			#home #tools.touch .ib:active {
+				background: #ffffff26;
+			}
+			#home #tools.touch #tp-btn.on { background: #3f6c9c; }
+			#home #tools.touch #mic-btn.on { background: var(--negative); }
+			#home #tools.touch #display-picker { justify-content: center; }
+			.phone-home .h-list { overscroll-behavior: contain; }
+			.phone-home .room-picker {
+				margin: 0 var(--edge) 14px;
+				padding: 12px;
+				border-radius: 18px;
+				background: #ffffff06;
+			}
+			.phone-home .room-picker > div,
+			.phone-home .h-spaces.workspace-grid {
+				display: grid;
+				grid-template-columns: repeat(2, minmax(0, 1fr));
+				gap: 8px;
+			}
+			.phone-home .room-picker > span {
+				display: inline-block;
+				margin: 0;
+			}
+			#home.phone-home .room-picker > div > button {
+				min-height: 60px;
+				padding: 8px 4px;
+				font-size: 14px;
+				border-radius: 12px;
+			}
+			.phone-home .room-picker small { font-size: 12px; }
+			.phone-home .room-picker details { margin-top: 6px; }
+			.phone-home .room-picker summary { padding: 10px 0 4px; }
+			.phone-home .h-spaces {
+				padding-inline: var(--edge);
+				gap: 6px;
+			}
+			#home.phone-home .h-space {
+				flex-basis: 66px;
+				min-width: 0;
+				padding: 9px 0;
+				font-size: 12px;
+				white-space: nowrap;
+			}
+			.phone-home .h-cards {
+				padding-inline: var(--edge);
+				min-height: 0;
+			}
+			.phone-home .h-apps {
+				display: flex;
+				flex-wrap: wrap;
+				justify-content: center;
+				padding-inline: var(--edge);
+			}
+			.phone-home .h-apps > :is(.h-edit, .h-row) { flex-basis: 100%; }
+			.phone-home .h-app {
+				flex: 0 0 clamp(76px, 22%, 100px);
+				min-width: 0;
+			}
+			.phone-home .h-app .h-name { font-size: 12px; }
+			.phone-home .h-app .h-icon { width: 48px; height: 48px; }
+			@media (orientation: landscape) and (max-height: 500px) {
+				#home.phone-home header {
+					grid-template-columns: minmax(0, 1fr) auto;
+					padding-block: 6px;
+				}
+				.phone-home .h-heading { display: none; }
+				#home #tools.touch { grid-column: 1; grid-row: 1; }
+				#home #tools.touch .ib { flex: 1 0 52px; height: 54px; }
 			}
 			/* The menu for selected text (selection.ts). */
 			#selection {
@@ -1809,6 +2050,294 @@
 				-webkit-background-clip: text;
 				background-clip: text;
 			}
+			.local-sheet {
+				color: #eef4ff;
+				background: #17212e;
+				border: 1px solid #435469;
+				border-radius: 16px;
+				width: min(92vw, 580px);
+				max-height: 86dvh;
+				box-sizing: border-box;
+				overflow: auto;
+				padding: 18px;
+				font: 15px/1.5 var(--font);
+				color-scheme: dark;
+			}
+			.local-sheet::backdrop {
+				background: #070c1599;
+			}
+			.local-sheet :is(header, footer) {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				flex-wrap: wrap;
+			}
+			.local-sheet header {
+				justify-content: space-between;
+				margin-bottom: 14px;
+			}
+			.local-sheet header strong {
+				font-size: 18px;
+			}
+			.local-sheet :is(button, a, select, input) {
+				background: #253448;
+				color: inherit;
+				font: inherit;
+				border: 1px solid #465c76;
+				border-radius: 9px;
+				padding: 9px 12px;
+				box-sizing: border-box;
+				max-width: 100%;
+			}
+			.local-sheet :is(a, button) {
+				cursor: pointer;
+				text-decoration: none;
+			}
+			.local-sheet footer > :first-child {
+				background: #2266b6;
+				border-color: #4487d5;
+			}
+			.local-sheet :is(a, button):hover {
+				filter: brightness(1.2);
+			}
+			.local-sheet select {
+				margin-bottom: 8px;
+				width: 100%;
+				font-size: 16px;
+			}
+			.local-sheet p {
+				font-size: 14px;
+				color: #b8c9dd;
+				overflow-wrap: anywhere;
+			}
+			.local-sheet [hidden] {
+				display: none;
+			}
+			.photo-view {
+				overflow: auto;
+				margin: 12px 0;
+				max-height: 48dvh;
+				background: #10151c;
+			}
+			.photo-view img {
+				display: block;
+				max-height: 48dvh;
+				max-width: 100%;
+				margin: auto;
+			}
+			.photo-view img.actual {
+				max-height: none;
+				max-width: none;
+			}
+			 .relay textarea,.relay pre { width:100%; box-sizing:border-box; background:#0e1722; color:#edf6ff; font:16px/1.45 var(--font); border:1px solid #425468; padding:10px; border-radius:8px; user-select:text; -webkit-user-select:text; }
+            .relay pre {max-height:155px; overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+            .relay article {border-top:1px solid #435469;padding:14px 0}
+            .relay img {display:block;max-width:100%;max-height:260px;margin:10px auto}
+            .relay label {display:block;margin-top:14px}
+            .relay [role=status] {color:#7eebcc}
+            .relay footer {gap:6px}
+            .relay footer button {font-size:14px;padding:7px 9px}
+            .relay small {color:#b8c9dd}
+            .cli-page {display:flex; flex-direction:column; gap:16px; width:min(92vw,620px); margin:6vh auto; color:#dfebfc; font:16px/1.5 var(--font)}
+            .cli-page :is(button,a), .projects :is(button,select,input) {color:inherit; font:inherit; padding:10px; border-radius:9px; background:#21324a; border:1px solid #415476; cursor:pointer; text-decoration:none; min-width:0}
+            .cli-page .ib[hidden] {display:none}
+            .cli-page .ib:not([hidden]) {display:block;width:100%;height:auto}
+            .cli-page .ib::after {content:attr(aria-label)}
+            .cli-page svg {display:none}
+            .projects {display:grid;gap:9px;min-width:0}
+            .projects div {display:flex;gap:6px}
+            .projects div button:first-child {flex:1;overflow-wrap:anywhere}
+            #native-terminal .draft-pics {display:flex;gap:8px;overflow-x:auto;max-width:100%}
+            #native-terminal .draft-pics:empty {display:none}
+            #native-terminal .draft-pics button {display:flex;align-items:center;gap:8px;white-space:nowrap}
+            .draft-pics img {width:40px;height:40px;object-fit:cover}
+            #native-terminal {
+				margin: 0;
+				inset: 0;
+				box-sizing: border-box;
+				width: 100%;
+				max-width: none;
+				height: 100dvh;
+				max-height: none;
+				background: #0d131d;
+				color: #e1eaf5;
+				border: none;
+				padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+				font: 14px/1.25 var(--font);
+				overflow: hidden;
+				color-scheme: dark;
+			}
+			#native-terminal.floating {
+                position: fixed; z-index: 80; resize: both; inset: auto; border: 1px solid #485b72;
+                border-radius: 12px; box-shadow: 0 14px 52px #0008; min-width: min(460px,100vw); min-height: min(250px,100vh);
+            }
+            #native-terminal .term-grip { display:none; }
+            #native-terminal.floating .term-grip { display:block; cursor:move; touch-action:none; padding:8px; }
+            #native-terminal.floating footer { padding-right:24px; }
+            #native-terminal header nav { min-width:0; flex:1; overflow-x:auto; scrollbar-width:none; }
+            #native-terminal nav button { flex:none; }
+            #native-terminal .term-draft:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:6px; background:#17212e; padding:8px; }
+            #native-terminal .term-draft textarea { box-sizing:border-box; width:100%; resize:vertical; height: min(125px,22dvh); max-height:35dvh; font:16px/1.4 var(--font); padding:8px; color:#e1eaf5; background:#0d131d; border:1px solid #516077; border-radius:6px; user-select:text; }
+            #native-terminal .term-draft span { flex:1; color:#9bdbc9; font-size:12px; }
+            #native-terminal .term-draft button:last-child { background:#6edbc4; color:#102328; }
+            #terminal-tasks { width:min(390px,85vw); padding:18px; color:#e1eaf5; background:#101923; border:1px solid #344458; border-radius:16px; font:14px/1.5 var(--font); }
+            #terminal-tasks::backdrop { background:#0007; }
+            #terminal-tasks div { margin:14px 0; display:grid; gap:6px; }
+            #terminal-tasks button { background:#212f40; border:1px solid #344458; border-radius:9px; padding:10px; font:inherit; color:inherit; cursor:pointer; }
+            #terminal-tasks div button { display:flex; align-items:center; gap:10px; justify-content:space-between; text-align:left; }
+            #terminal-tasks button:hover { border-color:#6edbc4; }
+            #terminal-tasks strong { overflow-wrap:anywhere; }
+            #terminal-tasks span { flex:none; color:#6edbc4; }
+            #terminal-tasks [data-state="待确认"] span { color:#ffd066; }
+            #terminal-tasks [data-state="失败"] span { color:#ff9181; }
+            #terminal-tasks > button:last-child { float:right; }
+            #native-terminal[open] {
+				display: flex;
+				flex-direction: column;
+			}
+			#native-terminal :is(header, footer, nav, label) {
+				display: flex;
+				align-items: center;
+				gap: 5px;
+				flex: none;
+			}
+			#native-terminal :is(header, footer) {
+				padding: 6px 9px;
+				background: #17212e;
+				overflow-x: auto;
+				white-space: nowrap;
+			}
+			#native-terminal :is(header, footer) {
+				min-width: 0;
+				overflow-y: hidden;
+				touch-action: pan-x;
+				overscroll-behavior-x: contain;
+				scrollbar-width: none;
+			}
+			#native-terminal :is(header, footer) > * { flex: none; }
+			#native-terminal nav {
+				margin-right: auto;
+			}
+			#native-terminal :is(button, input:not([type='checkbox'])) {
+				border: 1px solid #33455b;
+				border-radius: 7px;
+				font: inherit;
+				color: inherit;
+				background: #212f40;
+				min-height: 34px;
+				padding: 4px 9px;
+				cursor: pointer;
+			}
+			#native-terminal input:not([type='checkbox']) {
+				width: 92px;
+				cursor: text;
+			}
+			#native-terminal button:is(:hover, [aria-pressed='true']) {
+				background: #21568b;
+				border-color: #4087bd;
+			}
+			#native-terminal button.unread,
+			#tools #terminal-btn.unread {
+				box-shadow: inset 0 -3px #56dfbe;
+			}
+			#native-terminal section {
+				flex: 1;
+				position: relative;
+				min-height: 0;
+				overflow: hidden;
+				user-select: text;
+				-webkit-user-select: text;
+				-webkit-touch-callout: default;
+			}
+			#native-terminal section > div {
+				position: absolute;
+				inset: 8px 4px 3px 9px;
+			}
+			#native-terminal section > div:not([hidden]) {
+				display: flex;
+				flex-direction: column-reverse;
+				overflow-y: auto;
+				overflow-x: hidden;
+				overscroll-behavior: contain;
+				touch-action: none;
+				scrollbar-width: none;
+				overflow-anchor: none;
+			}
+			#native-terminal .term-ime {
+				position: absolute;
+				bottom: 44px;
+				left: 8px;
+				opacity: 0;
+				font-size: 16px;
+				width: 2px;
+				height: 2px;
+				padding: 0;
+				border: 0;
+				pointer-events: none;
+			}
+			#native-terminal .term-end { color: #ffbcad; }
+			#native-terminal nav button[data-state] { max-width: 13em; overflow: hidden; text-overflow: ellipsis; }
+            #native-terminal nav button[data-state]::before { content: '● '; color: #6edbc4; }
+            #native-terminal nav button[data-state="运行中"]::before { color: #80bfff; }
+            #native-terminal nav button[data-state="失败"]::before { color: #ff9181; }
+            #native-terminal nav button[data-state="待确认"]::before { color: #ffd066; }
+            #native-terminal .term-menu[open] { display: grid; gap: 10px; background: #17212e; color: white; border: 1px solid #33455b; border-radius: 10px; }
+            #native-terminal .term-menu::backdrop { background: #0007; }
+			#native-terminal .term-live {
+				flex: 0 0 100%;
+				min-height: 0;
+				width: 100%;
+			}
+			#native-terminal .term-history {
+				flex: none;
+				margin: 0;
+				font: 15px/1.2 ui-monospace, Menlo, Consolas, monospace;
+				white-space: pre-wrap;
+				overflow-wrap: anywhere;
+			}
+			#native-terminal .term-bottom {
+				position: absolute;
+				bottom: 8px;
+				right: 12px;
+				z-index: 10;
+			}
+			@media (pointer: coarse) {
+				#native-terminal .term-history { font-size: 14px; }
+				#native-terminal .term-live .xterm { pointer-events: none; }
+				#native-terminal header nav {
+					min-width: 0;
+					flex: 1;
+					overflow-x: auto;
+					scrollbar-width: none;
+				}
+				#native-terminal nav button { flex: none; }
+				#native-terminal footer button { min-width: 44px; min-height: 40px; }
+				#native-terminal footer { padding-inline: 8px; }
+			}
+			#native-terminal footer span {
+				font-size: 12px;
+				color: #8ce5cf;
+				margin-right: auto;
+			}
+			@media (max-width: 600px) {
+				#native-terminal :is(header, footer) {
+					padding: 4px;
+					gap: 4px;
+					font-size: 12px;
+				}
+				#native-terminal :is(button, input:not([type='checkbox'])) {
+					padding: 3px 7px;
+				}
+				#native-terminal footer span {
+					max-width: 85px;
+					white-space: normal;
+					flex: none;
+				}
+				#native-terminal input:not([type='checkbox']) {
+					width: 54px;
+					font-size: 16px;
+				}
+			}
 		</style>
 	</head>
 	<body>
@@ -1933,12 +2462,61 @@
 				</svg>
 			</button>
 			<button
+				id="windows-btn"
+				class="ib"
+				type="button"
+				title="切换窗口"
+				aria-label="切换窗口"
+				hidden>
+				<svg
+					class="i"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.8"
+					aria-hidden="true">
+					<rect x="3" y="8" width="13" height="12" rx="2" />
+					<path d="M8 6V5a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-2" />
+				</svg>
+			</button>
+            <button type="button" class="ib" id="relay-btn" data-label="中转站" title="跨设备中转站" aria-label="跨设备中转站" hidden>
+                <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 8h17l-5-5m6 13H4l5 5"/>
+                </svg>
+            </button>
+			<button
+				id="terminal-btn"
+				class="ib"
+				data-label="终端"
+				type="button"
+				title="浏览器终端"
+				aria-label="浏览器终端"
+				hidden>
+				<svg
+					class="i"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.8"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true">
+					<rect x="2" y="4" width="20" height="16" rx="3" />
+					<path d="m6 9 3 3-3 3m6 0h5" />
+				</svg>
+			</button>
+            <button id="terminal-overview" class="ib" data-label="任务" title="终端任务" aria-label="终端任务" type="button" hidden>
+                <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/>
+                </svg>
+            </button>
+			<button
 				id="watch-btn"
 				class="ib"
-				data-label="播放器"
+				data-label="图 / 视频"
 				type="button"
-				title="用手机的播放器看桌面上的视频"
-				aria-label="用手机的播放器看视频">
+				title="查看原图或播放视频"
+				aria-label="查看原图或播放视频">
 				<svg class="i" viewBox="0 0 24 24" fill="none">
 					<path
 						d="M5 4H19C20.1046 4 21 4.89543 21 6V18C21 19.1046 20.1046 20 19 20H5C3.89543 20 3 19.1046 3 18V6C3 4.89543 3.89543 4 5 4ZM10 8.5V15.5L16 12L10 8.5Z"
@@ -1958,6 +2536,22 @@
 				<svg class="i" viewBox="0 0 24 24" fill="none">
 					<path
 						d="M3 6V17C3 18.1046 3.89543 19 5 19H19C20.1046 19 21 18.1046 21 17V9C21 7.89543 20.1046 7 19 7H12.5352C12.2008 7 11.8886 6.8329 11.7031 6.5547L10.5937 4.8906C10.2228 4.3342 9.59834 4 8.92963 4H5C3.89543 4 3 4.89543 3 6Z"
+						stroke="currentColor"
+						stroke-width="2"
+						stroke-linecap="round"
+						stroke-linejoin="round" />
+				</svg>
+			</button>
+			<button
+				id="refresh-btn"
+				class="ib"
+				data-label="刷新"
+				type="button"
+				title="强制刷新 Voxl 并重新连接"
+				aria-label="强制刷新 Voxl 并重新连接">
+				<svg class="i" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+					<path
+						d="M20 10a8 8 0 1 0-.4 5M20 4v6h-6"
 						stroke="currentColor"
 						stroke-width="2"
 						stroke-linecap="round"

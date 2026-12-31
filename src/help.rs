@@ -68,6 +68,9 @@ Desktop (the X11 display in $DISPLAY):
                                 (default false)
   --resize-scale                desktop pixels per CSS pixel (default 1.5)
   --read-only                   viewers only watch (default false)
+  --workspaces N                Linux desktops 1-8, 1 disables (default by CPU and memory)
+  --active-workspaces N         full-speed desktops (default half the CPUs)
+  --enable-terminal             browser shell for logged-in controllers with tmux (default true)
   --scroll-px-per-notch         desktop pixels one wheel notch scrolls (default 180)
   --round-corners               corner radius for top-level windows (default 0)
   --round-windows               title:radius,... rounds windows with that title

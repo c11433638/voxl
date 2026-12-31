@@ -19,8 +19,8 @@ use x11rb::rust_connection::RustConnection;
 static CARET: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// How long applications get to show the right pointer, and between looks at the screen.
-const POINTER: Duration = Duration::from_millis(150);
-const LOOK_EVERY: Duration = Duration::from_millis(15);
+const POINTER: Duration = Duration::from_millis(350);
+const LOOK_EVERY: Duration = Duration::from_millis(30);
 /// A click elsewhere erases the caret of the field that had the focus: that isn't a blink.
 const ERASED: Duration = Duration::from_millis(200);
 /// Two blinks of the slowest usual carets.

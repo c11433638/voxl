@@ -139,6 +139,35 @@ struct Setup {
 impl Browser {
     /// Waits for the extension, if one was set up.
     pub fn spawn() -> Arc<Self> {
+        if std::env::var_os("VOXL_WORKSPACE").is_some() {
+            // Bind before advertising a random port. No stale port is reused.
+            let start = || -> Option<Arc<Self>> {
+                let path = crate::login::state_file("browser.json")?;
+                std::fs::create_dir_all(path.parent()?).ok()?;
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
+                listener.set_nonblocking(true).ok()?;
+                let listener = tokio::net::TcpListener::from_std(listener).ok()?;
+                let port = listener.local_addr().ok()?.port();
+                let key = crate::file_drop::nonce()?;
+                let browser = Arc::new(Self {
+                    port,
+                    key: key.clone(),
+                    ..Self::default()
+                });
+                let app = Router::new()
+                    .route("/{key}", get(connect))
+                    .route("/{key}/{file}", get(package))
+                    .with_state(browser.clone());
+                let temp = path.with_extension("tmp");
+                std::fs::write(&temp, json!({"port":port,"key":key}).to_string()).ok()?;
+                std::fs::rename(temp, path).ok()?;
+                tokio::spawn(async move {
+                    let _ = axum::serve(listener, app).await;
+                });
+                Some(browser)
+            };
+            return start().unwrap_or_default();
+        }
         let setup = crate::login::state_file("browser.json")
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice::<Setup>(&b).ok())
@@ -540,4 +569,65 @@ impl Browser {
             let _ = w.send(answer);
         }
     }
+}
+
+// Keep image requests independent from the browser chosen by the video player.
+impl Browser {
+    pub async fn page_query(&self, query: Value) -> Option<(Value, Vec<u8>)> {
+        let all = self.out.lock().clone();
+        let mut asks = futures_util::stream::FuturesUnordered::new();
+        for (_, out) in all {
+            let id = self.count.fetch_add(1, Ordering::Relaxed);
+            asks.push(self.ask_one(out, query.clone(), id));
+        }
+        let mut result = None;
+        while let Some(answer) = asks.next().await {
+            if let Ok(reply) = answer {
+                result = Some(reply);
+            }
+        }
+        result
+    }
+}
+
+pub fn image_routes(browser: Arc<Browser>) -> Router {
+    Router::new()
+        .route("/images", get(image_list))
+        .route("/images/{key}", get(image_data))
+        .with_state(browser)
+}
+async fn image_list(State(b): State<Arc<Browser>>) -> Response {
+    match b.page_query(json!({"what":"images"})).await {
+        Some((list, _)) if list.is_array() => {
+            ([(header::CACHE_CONTROL, "no-store")], axum::Json(list)).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+async fn image_data(State(b): State<Arc<Browser>>, Path(key): Path<String>) -> Response {
+    if key.len() != 36 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Some((kind, data)) = b.page_query(json!({"what":"images","key":key})).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mime = match kind.as_str() {
+        Some(
+            t @ ("image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif"
+            | "image/bmp"),
+        ) => t,
+        _ => return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response(),
+    };
+    if data.len() > 16 << 20 {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        data,
+    )
+        .into_response()
 }

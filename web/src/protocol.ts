@@ -57,6 +57,9 @@ export interface Hello {
 	push?: string;
 	/** The server lists windows and programs, for phones to switch between. */
 	home?: boolean;
+	terminal?: boolean;
+	relay?: boolean;
+	workspaces?: number;
 	/** The server can stream a video of the desktop to a phone's own player. */
 	watch?: boolean;
 	/** macOS: one shared display, selected by its CoreGraphics ID. */
@@ -127,7 +130,7 @@ export type ServerMessage =
 	| { t: 'mic'; on: boolean }
 	| { t: 'chooser'; window: number; save?: string }
 	/** Whether tap `n` went into a text field. */
-	| { t: 'field'; n: number; on: boolean }
+	| { t: 'field'; n: number; on: boolean; hint?: boolean }
 	| Selected
 	/** Whether `hold` or `grip` found text, so that the button is down now. */
 	| { t: 'pressed'; n: number; on: boolean }
@@ -299,7 +302,8 @@ export interface Ways {
 }
 
 export type FromWorker =
-	| { t: 'frames'; parts: StripeFrame[] }
+	| { t: 'frames'; parts: StripeFrame[]; changed: boolean }
+	| { t: 'painted' }
 	/** `moving`: closed for another way to the server, which is open already. */
 	| { t: 'status'; s: 'open' | 'closed'; moving?: boolean }
 	| Ways

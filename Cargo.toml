@@ -104,6 +104,7 @@ hyper-util = { version = "0.1", features = [
 nix = { version = "0.31", features = ["fs", "poll", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+hyper = { version = "1", features = ["client","http1"] }
 x11rb = { version = "0.13", features = [
 	"shm",
 	"damage",

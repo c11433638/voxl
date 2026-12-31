@@ -1,3 +1,7 @@
+import { networkProfile } from './network';
+import { layouts } from './layout';
+import { reminders } from './reminders';
+import { textLayer } from './sharp';
 // The settings button in the toolbar: scrolling, input, picture, common shortcuts and
 // the connection.
 import { cmd, type Stats, type Tuning, type TuningValues } from '../protocol';
@@ -172,6 +176,35 @@ export function setupSettings(
 	delay.title =
 		'网络:往返一次,取决于线路;服务器:从画面变化到发出;解码:从收到到显示';
 	panel.append(delay, routes.section);
+	const profile = networkProfile(app);
+	panel.append(profile.row);
+	const layer = textLayer(app);
+	const windows = layouts(app);
+	const tasks = action('任务结束提醒', reminders(push));
+	check('静止文字无损增强（增加流量）', prefs.sharp, (sharp) => {
+		savePrefs({ sharp });
+		layer.changed();
+	});
+	panel.append(layer.status, layer.compare);
+	const layoutGroup = document.createElement('details');
+	const summary = document.createElement('summary');
+	summary.textContent = '多窗口位置与大小';
+	const help = document.createElement('p');
+	help.textContent =
+		'保存本机横屏或竖屏下各窗口的位置、大小和最大化状态。切回时恢复仍打开的窗口。手机与电脑的分辨率会照常自动切换。';
+	layoutGroup.append(summary, help);
+	panel.append(layoutGroup);
+	const layout = [
+		action('保存本机窗口布局', windows.save),
+		action('恢复窗口布局', () => windows.restore()),
+		action('取消自动恢复布局', windows.forget),
+	];
+	layoutGroup.append(...layout);
+	function desktop(linux: boolean) {
+		tasks.hidden = !linux;
+		layoutGroup.hidden = !linux;
+		if (linux) windows.hello();
+	}
 	let transport = 'TCP';
 	let network = 0,
 		server = 0,
@@ -181,6 +214,7 @@ export function setupSettings(
 		transport =
 			s.transport === 'QUIC' ? 'QUIC ' + s.udpRttMs + ' ms + TCP' : 'TCP';
 		network = s.rttMs;
+		profile.observe(s);
 		// Nothing changed on the screen: the last ones still hold.
 		if (s.fps) [server, decode] = [s.pipeMs, s.decodeMs];
 		if (!panel.hidden) showDelay();
@@ -251,6 +285,7 @@ export function setupSettings(
 	);
 	check('灰度省流模式', prefs.eco, (eco) => {
 		savePrefs({ eco });
+		layer.changed();
 		app.send(cmd.eco(eco));
 	});
 
@@ -287,6 +322,7 @@ export function setupSettings(
 	/** From each hello: what the server uses now; undefined when it can't be changed. */
 	function setTuning(t: Tuning | undefined, audio: boolean) {
 		shared.hidden = !t;
+		profile.start();
 		oneBox.parentElement!.hidden = !t;
 		if (!t) return;
 		oneBox.checked = t.now.one === 1;
@@ -385,5 +421,15 @@ export function setupSettings(
 		panel.hidden = true;
 		return logins.close() || was;
 	};
-	return { setReadOnly, setSize, setTuning, setPush, setDelay, close };
+	return {
+		desktop,
+		layer,
+		windows,
+		setReadOnly,
+		setSize,
+		setTuning,
+		setPush,
+		setDelay,
+		close,
+	};
 }

@@ -4,7 +4,7 @@
 import { notice } from './notice';
 
 /** Remembers that notifications are wanted on this device. */
-const KEY = 'voxl-push';
+const KEY = 'voxl-push' + (location.pathname === '/' ? '' : location.pathname);
 const wanted = () => {
 	try {
 		return localStorage.getItem(KEY) === '1';
@@ -44,8 +44,9 @@ export function createPush() {
 
 	async function subscribe() {
 		if (!key) throw new Error('服务器不支持');
-		await navigator.serviceWorker.register('sw.js');
-		const { pushManager } = await navigator.serviceWorker.ready;
+		const reg = await navigator.serviceWorker.register('sw.js');
+		if (!reg.active) await navigator.serviceWorker.ready;
+		const { pushManager } = reg;
 		const options = { userVisibleOnly: true, applicationServerKey: bytes(key) };
 		const sub = await pushManager.subscribe(options).catch(async (e) => {
 			// Subscribed with the key of another server that was here before.
@@ -86,7 +87,8 @@ export function createPush() {
 	async function turnOff() {
 		want(false);
 		const reg = await navigator.serviceWorker.getRegistration();
-		const sub = await reg?.pushManager.getSubscription();
+		if (reg?.scope !== new URL('./', location.href).href) return;
+		const sub = await reg.pushManager.getSubscription();
 		if (!sub) return;
 		// Whichever works ends it.
 		await tell('unsubscribe', { endpoint: sub.endpoint }).catch(() => {});

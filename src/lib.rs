@@ -53,6 +53,10 @@ mod push;
 #[cfg(target_os = "linux")]
 mod raise;
 mod record;
+#[cfg(target_os = "linux")]
+mod relay;
+#[cfg(target_os = "linux")]
+mod reminders;
 mod routes;
 #[cfg(target_os = "linux")]
 mod screen;
@@ -63,6 +67,8 @@ mod shortcuts;
 mod small;
 #[cfg(target_os = "linux")]
 mod staging;
+#[cfg(target_os = "linux")]
+mod terminal;
 mod tls;
 mod transport;
 mod tuning;
@@ -74,6 +80,8 @@ mod watch;
 mod win;
 #[cfg(target_os = "linux")]
 mod windows;
+#[cfg(target_os = "linux")]
+mod workspaces;
 #[cfg(target_os = "linux")]
 mod xdnd;
 
@@ -123,12 +131,27 @@ pub(crate) fn truthy(v: Option<&String>, default: bool) -> bool {
 /// Runs the server with these command-line flags (without the program name) until it's
 /// told to stop. Takes over the calling thread, which on macOS has to be the main thread.
 pub fn run(args: impl IntoIterator<Item = String>) {
+    // A library host may have an unrelated CLI. Only the standalone binary
+    // can relaunch itself with encoder flags.
+    run_inner(args, false);
+}
+
+#[doc(hidden)]
+pub fn run_cli() {
+    run_inner(std::env::args().skip(1), true);
+}
+
+fn run_inner(args: impl IntoIterator<Item = String>, standalone: bool) {
     let args: Vec<String> = args.into_iter().collect();
     // --help and --version print and return instead of starting the server.
     if help::print_if_asked(&args) {
         return;
     }
     let mut a = parse_args(args);
+    if !standalone {
+        a.insert("workspaces".into(), "1".into());
+        a.remove("workspace-socket");
+    }
     for (name, env) in [
         ("wt-bind", "VOXL_WT_BIND"),
         ("wt-origins", "VOXL_WT_ORIGINS"),
@@ -425,6 +448,10 @@ async fn serve(a: HashMap<String, String>) {
     #[cfg(target_os = "linux")]
     let home_display = display.clone();
     #[cfg(target_os = "linux")]
+    let task_files = files.clone();
+    #[cfg(target_os = "linux")]
+    let workspace_root = files.root.clone();
+    #[cfg(target_os = "linux")]
     let watch_display = display.clone();
     #[cfg(target_os = "linux")]
     let phone = (phone_resize && resize_on).then(|| phone::Phone::new(phone_display));
@@ -468,6 +495,10 @@ async fn serve(a: HashMap<String, String>) {
         routes,
         login.as_ref().map(|(l, _)| l.clone()),
     ));
+    #[cfg(target_os = "linux")]
+    let browser = (!read_only).then(browser::Browser::spawn);
+    #[cfg(target_os = "linux")]
+    let mut task_push = None;
     // The desktop's notifications on phones (see push.rs).
     #[cfg(target_os = "linux")]
     {
@@ -476,6 +507,7 @@ async fn serve(a: HashMap<String, String>) {
             hub.hello_extra
                 .lock()
                 .insert("push".into(), p.public_key().into());
+            task_push = Some(p.clone());
             push::spawn(p.clone());
             away::spawn(p.clone(), hub.clone(), away_display);
             app = app.merge(push::router(p));
@@ -485,23 +517,55 @@ async fn serve(a: HashMap<String, String>) {
     #[cfg(target_os = "linux")]
     if !read_only {
         hub.hello_extra.lock().insert("home".into(), true.into());
+        app = app.merge(windows::layout_routes(home_display.clone()));
         app = app.merge(home::router(home_display));
+        if let Some((l, _)) = &login {
+            if clip == "true" {
+                hub.hello_extra.lock().insert("relay".into(), true.into());
+                if std::env::var_os("VOXL_WORKSPACE").is_none() {
+                    app = app.merge(relay::router(l.clone(), &task_files));
+                }
+            }
+            if std::path::Path::new("/usr/bin/tmux").is_file()
+                && truthy(a.get("enable-terminal"), true)
+            {
+                hub.hello_extra
+                    .lock()
+                    .insert("terminal".into(), true.into());
+                app = app.merge(terminal::router(
+                    l.clone(),
+                    hub.clone(),
+                    port,
+                    task_files.upload.then(|| task_files.root.clone()),
+                ));
+            }
+        }
     }
     // Videos in the phone's own player (see watch.rs).
     #[cfg(target_os = "linux")]
-    if !read_only && watch::possible() {
-        let source = a.get("audio-device-name").map_or("output.monitor", |d| d);
-        let sound = audio_on.then(|| source.to_string());
-        hub.hello_extra.lock().insert("watch".into(), true.into());
-        app = app.merge(watch::router(
-            hub.clone(),
-            browser::Browser::spawn(),
-            watch_display,
-            sound,
-            phone,
-        ));
+    if let Some(browser) = browser {
+        if task_files.download {
+            app = app.merge(browser::image_routes(browser.clone()));
+        }
+        app = app.merge(reminders::router(browser.clone(), task_files, task_push));
+        if watch::possible() {
+            let source = a.get("audio-device-name").map_or("output.monitor", |d| d);
+            let sound = audio_on.then(|| source.to_string());
+            hub.hello_extra.lock().insert("watch".into(), true.into());
+            app = app.merge(watch::router(
+                hub.clone(),
+                browser,
+                watch_display,
+                sound,
+                phone,
+            ));
+        }
     }
     if let Some((l, _)) = &login {
+        #[cfg(target_os = "linux")]
+        if !read_only {
+            app = workspaces::mount(app, &a, port, ncpu, workspace_root, hub.clone(), l.clone());
+        }
         app = app.layer(axum::middleware::from_fn_with_state(
             l.clone(),
             login::check,
@@ -539,6 +603,12 @@ async fn serve(a: HashMap<String, String>) {
         tls::from_args(&a, names)
     };
     let scheme = if tls.is_some() { "https" } else { "http" };
+    #[cfg(target_os = "linux")]
+    if let Some(path) = a.get("workspace-socket") {
+        let listener = tokio::net::UnixListener::bind(path).expect("private workspace socket");
+        axum::serve(listener, app).await.unwrap();
+        return;
+    }
     let listener = tokio::net::TcpListener::bind((addr.as_str(), port))
         .await
         .expect("bind");

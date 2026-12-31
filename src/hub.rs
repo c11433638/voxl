@@ -62,6 +62,7 @@ pub struct Client {
     pub audio: AtomicBool,
     /// Asked for the low-data picture: gray, coarser and capped (see video.rs).
     pub eco: AtomicBool,
+    pub profile: AtomicU32,
     pub inflight: Mutex<VecDeque<Inflight>>,
     /// Smoothed min RTT (ms), from pings.
     pub min_rtt_ms: AtomicU32,
@@ -430,6 +431,7 @@ pub struct Hub {
     pub stripes: Mutex<Vec<(u32, u32)>>,
     /// Adaptive bitrate cap applied by the encoder (kbit/s).
     pub target_kbps: AtomicU32,
+    pub workspace_fps: AtomicU32,
     /// Last cursor message, replayed to new clients.
     pub cursor: Mutex<Option<Bytes>>,
     /// Wakes the capture thread (acks, joins, keyframe requests).
@@ -472,6 +474,7 @@ impl Hub {
             width: AtomicU32::new(0),
             height: AtomicU32::new(0),
             target_kbps: AtomicU32::new(0),
+            workspace_fps: AtomicU32::new(0),
             stripes: Mutex::new(Vec::new()),
             cursor: Mutex::new(None),
             waker: Wake::new().expect("wake"),
@@ -505,6 +508,7 @@ impl Hub {
             tx,
             video: AtomicBool::new(false),
             eco: AtomicBool::new(false),
+            profile: AtomicU32::new(0),
             audio: AtomicBool::new(false),
             inflight: Mutex::new(VecDeque::new()),
             min_rtt_ms: AtomicU32::new(0),

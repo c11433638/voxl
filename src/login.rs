@@ -25,6 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// What the page fetches before it has the password, and the health check.
 const PUBLIC: &[&str] = &[
     "/client.js",
+    "/hls.js",
     "/worker.js",
     "/audio.js",
     "/mic.js",
@@ -213,7 +214,7 @@ impl Login {
             && !self.revoked.lock().contains_key(id)
     }
 
-    fn has_session(&self, headers: &HeaderMap, now: u64) -> bool {
+    pub(crate) fn has_session(&self, headers: &HeaderMap, now: u64) -> bool {
         self.current_session(headers, now).is_some()
     }
 
@@ -365,7 +366,18 @@ fn secure(headers: &HeaderMap) -> &'static str {
 }
 
 fn login_page(problem: Option<&str>) -> Response {
+    login_form(problem, false)
+}
+fn login_form(problem: Option<&str>, cli: bool) -> Response {
     let page = include_str!("../web/login.html")
+        .replace(
+            "action=\"login\"",
+            if cli {
+                "action=\"login?cli\""
+            } else {
+                "action=\"login\""
+            },
+        )
         .replace("{{hidden}}", if problem.is_some() { "" } else { "hidden" })
         .replace("{{problem}}", problem.unwrap_or(""));
     (
@@ -494,6 +506,7 @@ struct SignIn {
 }
 
 async fn sign_in(login: &Login, who: &Who, req: Request) -> Response {
+    let cli = req.uri().query() == Some("cli");
     let headers = req.headers().clone();
     let Ok(form) = axum::Form::<SignIn>::from_request(req, &()).await else {
         return login_page(None);
@@ -503,7 +516,7 @@ async fn sign_in(login: &Login, who: &Who, req: Request) -> Response {
         Tried::Right => {}
         Tried::Wrong { wait, .. } if wait > 0 => return locked(wait, true),
         Tried::Wrong { .. } | Tried::Again => {
-            return login_page(Some("密码不对,请重试。"));
+            return login_form(Some("密码不对,请重试。"), cli);
         }
         Tried::Locked(wait) => return locked(wait, true),
     }
@@ -516,7 +529,10 @@ async fn sign_in(login: &Login, who: &Who, req: Request) -> Response {
     (
         StatusCode::SEE_OTHER,
         [
-            (header::LOCATION, "./".to_string()),
+            (
+                header::LOCATION,
+                if cli { "./cli" } else { "./" }.to_string(),
+            ),
             (header::SET_COOKIE, cookie),
         ],
     )
@@ -552,8 +568,15 @@ fn sign_out(login: &Login, headers: &HeaderMap) -> Response {
 /// a program, 401 with a Basic challenge) instead of the handler's answer.
 pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) -> Response {
     let who = Who::new(&req);
+    // Workspace subpaths use the front door's single sign-in and revocation list.
+    let path = req.uri().path();
+    let auth_path = path
+        .strip_prefix("/w/")
+        .and_then(|s| s.split_once('/'))
+        .filter(|(n, _)| n.parse::<u8>().is_ok())
+        .map_or(path, |(_, rest)| &path[path.len() - rest.len() - 1..]);
     if req.method() == Method::POST {
-        match req.uri().path() {
+        match auth_path {
             "/login" => return sign_in(&login, &who, req).await,
             "/trust" => return trust(&login, req.headers()),
             "/logout" => return sign_out(&login, req.headers()),
@@ -562,13 +585,13 @@ pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) ->
     }
     // The phone's own player may ask without the cookie; what it asks for has a token.
     #[cfg(target_os = "linux")]
-    let player = req.method() == Method::GET && crate::watch::is_file(req.uri().path());
+    let player = req.method() == Method::GET && crate::watch::is_file(auth_path);
     #[cfg(not(target_os = "linux"))]
     let player = false;
-    if player || PUBLIC.contains(&req.uri().path()) {
+    if player || PUBLIC.contains(&auth_path) {
         return next.run(req).await;
     }
-    if req.uri().path() == "/ws" {
+    if auth_path == "/ws" {
         if crate::routes::probe(req.uri()).is_some() {
             return next.run(req).await;
         }
@@ -603,7 +626,7 @@ pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) ->
         }
     }
     if password || session {
-        match (req.method(), req.uri().path()) {
+        match (req.method(), auth_path) {
             (_, "/logins" | "/logins/unlock") if login.read_only => {
                 return StatusCode::FORBIDDEN.into_response();
             }
@@ -617,7 +640,7 @@ pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) ->
             _ => {}
         }
         // Opening the page with the password signs the browser in.
-        let sign_in = password && matches!(req.uri().path(), "/" | "/index.html");
+        let sign_in = password && matches!(auth_path, "/" | "/index.html" | "/cli");
         let cookie = sign_in.then(|| login.cookie(req.headers(), Stay::Week));
         let mut resp = next.run(req).await;
         if let Some(v) = cookie.and_then(|c| c.parse().ok()) {
@@ -626,6 +649,9 @@ pub async fn check(State(login): State<Arc<Login>>, req: Request, next: Next) ->
         return resp;
     }
     if html {
+        if auth_path == "/cli" {
+            return login_form(None, true);
+        }
         return login_page(None);
     }
     // The page's own requests after a session ended: a challenge would make the browser

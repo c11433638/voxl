@@ -2,6 +2,7 @@
 // toolbar's buttons, the workspaces, cards of the open windows and the programs to start
 // (src/home.rs). It can be dragged anywhere along the sides; the bottom of the screen is
 // left to the iPhone's own swipes.
+import { roomPicker, rememberWorkspace } from './workspaces';
 import type { App } from './app';
 import { el } from './app';
 import { notice } from './notice';
@@ -181,8 +182,15 @@ export function setupHome(app: App) {
 	const spaces = make('div', 'h-spaces');
 	const cards = make('div', 'h-cards');
 	const programs = make('div', 'h-apps');
-	list.append(spaces, cards, programs);
-	if (phone) sheet.querySelector('header')!.prepend(app.tools);
+	const rooms = roomPicker(() => close());
+	let count = 1;
+	list.append(rooms.box, spaces, cards, programs);
+	if (phone) {
+		const header = sheet.querySelector('header')!;
+		sheet.classList.add('phone-home');
+		header.prepend(make('strong', 'h-heading', '快捷工具'));
+		header.append(app.tools);
+	}
 	ball.hidden = !phone;
 	/** Whether the server can switch windows; without, the sheet has just the tools. */
 	let windows = false;
@@ -192,7 +200,8 @@ export function setupHome(app: App) {
 	function close() {
 		if (sheet.hidden) return false;
 		sheet.hidden = true;
-		ball.hidden = false;
+		ball.hidden = !phone;
+		if (!phone) app.kbd.focus({ preventScroll: true });
 		turn++;
 		return true;
 	}
@@ -359,10 +368,10 @@ export function setupHome(app: App) {
 		const b = document.createElement('button');
 		b.type = 'button';
 		b.className = 'h-space';
-		const count = all.windows.filter((w) => w.workspace === n).length;
+		const total = all.windows.filter((w) => w.workspace === n).length;
 		b.append(
-			`工作区 ${n + 1}`,
-			make('span', 'h-count', count ? `${count} 个窗口` : '空')
+			(count > 1 ? '虚拟桌面 ' : '工作区 ') + (n + 1),
+			make('span', 'h-count', total ? `${total} 个窗口` : '空')
 		);
 		b.setAttribute('aria-pressed', String(n === all.workspace));
 		b.addEventListener('click', () =>
@@ -380,6 +389,7 @@ export function setupHome(app: App) {
 		cards.replaceChildren(make('p', 'h-empty', '正在读取…'));
 		spaces.replaceChildren();
 		if (!windows) return;
+		void rooms.refresh(count);
 		let all: Listed;
 		try {
 			const r = await fetch(query(''));
@@ -395,6 +405,7 @@ export function setupHome(app: App) {
 		if (mine !== turn) return;
 		cards.replaceChildren(...all.windows.map(card));
 		cards.scrollLeft = 0;
+		spaces.classList.toggle('workspace-grid', count === 1);
 		if (all.workspaces > 1)
 			spaces.replaceChildren(
 				...Array.from({ length: all.workspaces }, (_, n) => space(n, all))
@@ -406,9 +417,35 @@ export function setupHome(app: App) {
 	// Empty places close it too, but not a near miss between the tools or while picking.
 	sheet.addEventListener('click', (e) => {
 		const t = e.target as Element;
-		if (t.closest(DONE) || !t.closest('button, header, .editing')) close();
+		if (t.closest(DONE) || !t.closest('button, header, .editing,.room-picker'))
+			close();
 	});
 
+	const switcher = el('windows-btn');
+	const filter = document.createElement('input');
+	filter.className = 'window-filter';
+	filter.placeholder = '搜索窗口 · 回车切换 · Esc 返回';
+	filter.ariaLabel = '搜索窗口';
+	if (!phone) sheet.querySelector('header')!.prepend(filter);
+	function matchWindows() {
+		for (const item of cards.querySelectorAll<HTMLElement>('.h-card'))
+			item.hidden = !(item.textContent ?? '')
+				.toLowerCase()
+				.includes(filter.value.trim().toLowerCase());
+	}
+	filter.addEventListener('input', matchWindows);
+	sheet.addEventListener('keydown', (e) => {
+		if (e.key === 'Escape') close();
+		else if (e.target === filter && e.key === 'Enter' && !e.isComposing)
+			cards.querySelector<HTMLButtonElement>('.h-card:not([hidden])')?.click();
+	});
+	switcher.addEventListener('click', () => {
+		if (!windows || app.waits) return;
+		sheet.hidden = false;
+		filter.value = '';
+		filter.focus();
+		void fill().then(matchWindows);
+	});
 	setupBall(ball, () => {
 		app.kbd.blur();
 		sheet.hidden = false;
@@ -424,9 +461,12 @@ export function setupHome(app: App) {
 			return true;
 		},
 		/** From each hello: whether the server can do this. */
-		setup(can: boolean) {
+		setup(can: boolean, limit: number) {
+			count = limit;
+			if (limit > 1) rememberWorkspace();
 			const had = windows;
 			windows = can && !app.readOnly;
+			switcher.hidden = phone || !windows;
 			if (windows !== had && !sheet.hidden) void fill();
 		},
 	};

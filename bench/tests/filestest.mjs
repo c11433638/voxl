@@ -9,7 +9,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 const require = createRequire(process.env.PLAYWRIGHT_NODE_MODULES || process.cwd() + '/node_modules/');
-const { chromium } = require('playwright');
+const { chromium } = require('playwright-core');
 
 const HERE = new URL('.', import.meta.url).pathname;
 const bin = process.env.VOXL_BIN || path.join(HERE, '../../target/release/voxl');
@@ -30,7 +30,7 @@ fs.writeFileSync(path.join(fixtures, 'photo.jpg'), Buffer.alloc(3 << 20, 7));
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if (!ok) failed++; };
 
-const voxl = spawn(bin, [`--port=${port}`, '--audio-enabled=false', `--files-root=${root}`, `--basic-auth-password=${password}`],
+const voxl = spawn(bin, ['--addr=127.0.0.1', `--port=${port}`, '--audio-enabled=false', `--files-root=${root}`, `--basic-auth-password=${password}`],
   { env: { ...process.env, DISPLAY: process.env.BENCH_DISPLAY || ':2' }, stdio: 'ignore' });
 let b;
 try {
@@ -51,14 +51,14 @@ try {
   b = await chromium.launch({ executablePath: process.env.CHROMIUM || 'chromium', args: ['--no-sandbox'] });
   const ctx = await b.newContext({ viewport: { width: 1400, height: 900 }, acceptDownloads: true });
   const p = await ctx.newPage();
-  const names = () => p.$$eval('#files-list .f-row .f-name', (e) => e.map((x) => x.textContent));
+  const names = (dir) => p.$$eval(`#files-list .f-row[data-path^="${dir}/"] .f-name`, (e) => e.map((x) => x.textContent));
   await p.goto(`${base}/?${new URLSearchParams({ token: password })}`);
   await p.evaluate(() => { window.crumbs = () => [...document.querySelectorAll('#files-crumbs a')].map((a) => a.textContent).join('/'); });
   await p.waitForFunction(() => document.getElementById('tools').classList.contains('files'), null, { timeout: 10000 });
-  await p.mouse.move(1380, 20); await p.waitForTimeout(300);
+  await p.evaluate(() => document.querySelector('#tools').classList.add('show'));
   await p.click('#files-btn');
   await p.waitForSelector('#files.open');
-  await p.waitForFunction(() => crumbs() === 'Home/Downloads');
+  await p.waitForFunction(() => crumbs() === '主目录/Downloads');
   check(true, 'panel opens at ~/Downloads before it exists');
 
   await p.setInputFiles('#files-input', [path.join(fixtures, 'report.csv'), path.join(fixtures, 'photo.jpg')]);
@@ -78,15 +78,16 @@ try {
 
   fs.writeFileSync(path.join(root, 'Downloads/from-vm.pdf'), 'x');
   await p.waitForFunction(() => [...document.querySelectorAll('#files-list .f-name')].some((e) => e.textContent === 'from-vm.pdf'), null, { timeout: 8000 });
-  check((await names())[0] === 'from-vm.pdf', 'files that appear in the VM show up, newest first');
+  check((await names('Downloads'))[0] === 'from-vm.pdf', 'files that appear in the VM show up, newest first');
 
-  await p.click('#files-crumbs a:first-child');
-  await p.waitForFunction(() => crumbs() === 'Home');
+  await p.click('#files-crumbs a:first-of-type');
+  await p.waitForFunction(() => crumbs() === '主目录');
   await p.click('.f-row.dir >> text=docs');
-  await p.waitForFunction(() => crumbs() === 'Home/docs');
-  check(JSON.stringify(await names()) === '["a.txt"]', 'folders open from the list and the breadcrumb');
-  await p.click('#files-crumbs a:first-child');
-  await p.waitForFunction(() => crumbs() === 'Home');
+  await p.waitForFunction(() => crumbs() === '主目录/docs');
+  await p.waitForSelector('#files-list [data-path="docs/a.txt"]');
+  check(JSON.stringify(await names('docs')) === '["a.txt"]', 'folders open from the list and the breadcrumb');
+  await p.click('#files-crumbs a:first-of-type');
+  await p.waitForFunction(() => crumbs() === '主目录');
   const [dl] = await Promise.all([p.waitForEvent('download'), p.click('.f-row >> text=résumé.txt')]);
   check(dl.suggestedFilename() === 'résumé.txt' && fs.readFileSync(await dl.path(), 'utf8') === 'unicode', 'clicking a file downloads it with its name');
 
