@@ -26,6 +26,8 @@ pub struct Files {
     pub max_upload_bytes: u64,
     #[cfg(target_os = "linux")]
     pub drops: crate::file_drop::Batches,
+    #[cfg(target_os = "linux")]
+    pub(crate) staged: crate::staging::Downloads,
     pub chunked: Chunked,
     pub downloads: crate::sending::Downloads,
 }
@@ -194,7 +196,7 @@ impl Files {
         }
     }
 
-    fn rel(&self, p: &Path) -> String {
+    pub(crate) fn rel(&self, p: &Path) -> String {
         p.strip_prefix(&self.root)
             .map(|r| r.to_string_lossy().into_owned())
             .unwrap_or_default()
@@ -593,7 +595,7 @@ fn pct_encode(s: &str) -> String {
 }
 
 /// A plain file name: no separators, no `.`/`..`, no control characters.
-fn clean_name(name: &str) -> Option<&str> {
+pub(crate) fn clean_name(name: &str) -> Option<&str> {
     let name = name.trim();
     let ok = !name.is_empty()
         && name != "."
@@ -606,7 +608,7 @@ fn clean_name(name: &str) -> Option<&str> {
 }
 
 /// `name`, or `name (1).ext`, `name (2).ext`, ... if taken.
-fn unique(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn unique(dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
     if !p.exists() {
         return p;
@@ -621,6 +623,17 @@ fn unique(dir: &Path, name: &str) -> PathBuf {
         .unwrap()
 }
 
+#[cfg(target_os = "linux")]
+#[allow(clippy::result_large_err)]
+fn batch_directory(f: &Files, q: &HashMap<String, String>) -> Result<Option<PathBuf>, Response> {
+    let Some(id) = q.get("batch") else {
+        return Ok(None);
+    };
+    f.drops
+        .directory(id)
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "expired upload batch"))
+}
+
 /// The folder an upload goes to, created as needed, and the file's name.
 #[allow(clippy::result_large_err)]
 pub(crate) async fn destination(
@@ -630,6 +643,10 @@ pub(crate) async fn destination(
     let Some(name) = q.get("name").and_then(|n| clean_name(n)) else {
         return Err(err(StatusCode::BAD_REQUEST, "invalid file name"));
     };
+    #[cfg(target_os = "linux")]
+    if let Some(tmp) = batch_directory(f, q)? {
+        return Ok((tmp, name.to_string()));
+    }
     let rel = q
         .get("path")
         .cloned()
@@ -692,6 +709,17 @@ pub async fn upload(
     if !headers.contains_key(UPLOAD_HEADER) {
         return err(StatusCode::FORBIDDEN, "missing upload header");
     }
+    #[cfg(target_os = "linux")]
+    let q = {
+        let mut q = q;
+        if let Some(id) = headers
+            .get(crate::file_drop::BATCH_HEADER)
+            .and_then(|v| v.to_str().ok())
+        {
+            q.insert("batch".into(), id.to_string());
+        }
+        q
+    };
     let (dir, name) = match destination(&f, &q).await {
         Ok(d) => d,
         Err(e) => return e,
@@ -921,6 +949,10 @@ fn which_upload(
     let Some(id) = q.get("id").filter(|id| upload_id(id)) else {
         return Err(err(StatusCode::BAD_REQUEST, "invalid upload"));
     };
+    #[cfg(target_os = "linux")]
+    if let Some(tmp) = batch_directory(f, q)? {
+        return Ok((tmp, id.clone()));
+    }
     let rel = q.get("path").unwrap_or(&f.default_dir);
     let sub = q.get("sub").map_or("", String::as_str);
     // The shared folder itself is "", which must not turn the path absolute.
@@ -1051,6 +1083,8 @@ mod tests {
             max_upload_bytes: 0,
             #[cfg(target_os = "linux")]
             drops: Default::default(),
+            #[cfg(target_os = "linux")]
+            staged: Default::default(),
             chunked: Default::default(),
             downloads: Default::default(),
         });

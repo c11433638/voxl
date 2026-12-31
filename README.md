@@ -187,6 +187,43 @@ for smooth scrolling. voxl accepts selkies' command-line flags; other selkies fl
 | `--max-record-seconds`                                         | `300`                              | longest recording (`/record`)                                                                                     |
 | `--convert-threads`, `--coalesce-us`                           | `4`, `0`                           | tuning                                                                                                            |
 
+### Chrome file transfers on Linux
+
+Click a file input in the streamed Chrome or Chromium window on a phone or
+computer. **从本机选择** transfers one file from the current device and opens
+it in the original dialog. The website can start uploading immediately.
+**从服务器选择** opens the server's configured `--upload-dir` in the picker.
+
+Enable **Ask where to save each file before downloading** in desktop Chrome
+or set the browser policy `PromptForDownloadLocation` to `true`. When Chrome
+opens its GTK save dialog, Voxl offers two destinations.
+
+- **下载到本机** sends the file to the current device. Keep the session open
+  while Chrome finishes. An installed iPhone app may need a tap on Save
+  to open the share sheet.
+- **下载到服务器** saves the file in `--upload-dir`, adding a number to avoid
+  replacing an existing file.
+
+Local transfers use private temporary directories under `/dev/shm` or
+`VOXL_TRANSFER_TMP`. Transfers need enough free space there. Uploads remain
+available for ten minutes after handoff so the page can read them on submit.
+Downloads are unlinked when Voxl opens the stream, or expire after 30 minutes
+if unclaimed. Restart the download from Chrome if the local stream breaks.
+For cleanup on service stop or restart, use a systemd user service override
+with a dedicated runtime directory.
+
+```ini
+[Service]
+RuntimeDirectory=voxl-transfer
+RuntimeDirectoryMode=0700
+Environment=VOXL_TRANSFER_TMP=%t/voxl-transfer
+```
+
+Automatic GTK confirmation requires the desktop accessibility bus,
+`/usr/bin/python3` and `python3-dbus`. Voxl checks the active window and the
+exact path before confirming. If GTK cannot be automated, use Chrome's
+original dialog. Downloads that bypass it follow Chrome's normal behavior.
+
 ### Dropping files into the desktop
 
 On Linux/X11 with uploads enabled, drop local files onto the streamed desktop

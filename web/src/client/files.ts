@@ -1,7 +1,7 @@
 // Files panel: the shared folder as a tree (tree.ts), downloads from it (download.ts), and
 // uploads of files and folders with the buttons or by dropping them anywhere on the page.
 // Uses the server's /files HTTP API.
-import type { FilesConfig } from '../protocol';
+import { cmd, type FilesConfig } from '../protocol';
 import type { App } from './app';
 import { el } from './app';
 import { createDownloads } from './download';
@@ -25,6 +25,7 @@ interface Group {
 	failed: number;
 }
 interface DropBatch {
+	chooser?: boolean;
 	remaining: number;
 	saved: number;
 	failed: number;
@@ -198,12 +199,15 @@ export function createFiles(app: App) {
 	};
 	async function dropUpload(
 		picked: Picked[],
-		point: { x: number; y: number },
+		point: { x: number; y: number } | { chooser: number },
 		dir: string
 	) {
 		if (!picked.length) return;
-		notifyDrop(`正在上传到 ${label(dir)}…`);
+		notifyDrop(
+			'chooser' in point ? '正在临时传输…' : `正在上传到 ${label(dir)}…`
+		);
 		const batch: DropBatch = {
+			chooser: 'chooser' in point,
 			id: null,
 			dir,
 			remaining: picked.length,
@@ -224,6 +228,10 @@ export function createFiles(app: App) {
 			} catch {
 				/* Still save the files normally. */
 			}
+		}
+		if (batch.chooser && !batch.id) {
+			notifyDrop('文件窗口已关闭或临时目录不可用，请重新选择', 5000);
+			return;
 		}
 		upload(picked, batch);
 	}
@@ -295,17 +303,45 @@ export function createFiles(app: App) {
 		const failures = batch.failed ? ` · ${batch.failed} 个上传失败` : '';
 		const saved = `${batch.saved} 个已保存到 ${label(batch.dir)}`;
 		let dropped = false;
+		let opened = false;
+		// GTK can acknowledge the drop before its directory watcher has added
+		// the new row, leaving the previous selection in place.
+		if (batch.chooser && batch.receipts.length)
+			await new Promise((resolve) => setTimeout(resolve, 600));
 		if (batch.id) {
 			try {
 				const response = await fetch(api('drop', {}), {
 					method: 'POST',
 					headers: dropHeaders,
-					body: JSON.stringify({ batch: batch.id, receipts: batch.receipts }),
+					body: JSON.stringify({
+						batch: batch.id,
+						receipts: batch.receipts,
+						auto_open: batch.chooser,
+					}),
 				});
-				dropped = response.ok && (await response.json()).dropped;
+				if (response.ok) {
+					const result = await response.json();
+					dropped = result.dropped;
+					opened = result.opened;
+				}
 			} catch {
 				/* The uploads are still available in Files. */
 			}
+		}
+		if (batch.chooser) {
+			if (opened) {
+				notifyDrop('已自动确认打开文件', 2200);
+				return;
+			}
+			notifyDrop(
+				!batch.saved
+					? '上传失败，请重试'
+					: dropped
+						? '请核对选中的文件，点“打开”交给网页'
+						: '未能交给网页，请重新选择文件',
+				5000
+			);
+			return;
 		}
 		const result = dropped
 			? `已放进应用:${batch.receipts.length} 个`
@@ -332,6 +368,8 @@ export function createFiles(app: App) {
 				signal: u.stop.signal,
 				progress(sent) {
 					if (g) return groupStatus(g, sent);
+					if (u.batch?.chooser)
+						notifyDrop(`正在上传 · ${size(sent)} / ${size(u.f.size)}`);
 					const pct = u.f.size ? (sent / u.f.size) * 100 : 100;
 					bar(u.row, pct / 100);
 					status(u.row, `${Math.floor(pct)}%,共 ${size(u.f.size)}`);
@@ -348,7 +386,11 @@ export function createFiles(app: App) {
 				const saved = (d.path || '').split('/').pop();
 				if (saved && saved !== u.f.name)
 					u.row.querySelector('.f-name')!.textContent = saved;
-				status(u.row, `已上传到 ${label(u.dir)}`, 'done');
+				status(
+					u.row,
+					u.batch?.chooser ? '临时传输完成' : `已上传到 ${label(u.dir)}`,
+					'done'
+				);
 				setTimeout(() => u.row.remove(), 6000);
 			}
 			void tree.load(true);
@@ -476,7 +518,122 @@ export function createFiles(app: App) {
 		);
 	});
 
+	// Touch taps and mouse releases both reach Chrome. A response may be
+	// delayed while the site prepares the download.
+	const checks: ReturnType<typeof setTimeout>[] = [];
+	function stopChecking() {
+		for (const timer of checks) clearTimeout(timer);
+		checks.length = 0;
+	}
+	function checkChooser() {
+		stopChecking();
+		if ((!cfg?.drop && !cfg?.save) || app.readOnly || app.waits) return;
+		for (const delay of [300, 1200, 3500, 8000, 16000, 30000])
+			checks.push(
+				setTimeout(() => {
+					if (!document.hidden && !app.waits) app.send(cmd.chooser);
+				}, delay)
+			);
+	}
+	app.surface.addEventListener('pointerup', (e) => {
+		if (e.pointerType !== 'touch' && e.button === 0) checkChooser();
+	});
+	const source = el<HTMLDialogElement>('file-source');
+	const inputLocal = el<HTMLInputElement>('local-file');
+	const local = el('file-local');
+	const server = el('file-server');
+	let offered = 0;
+	let picking = 0;
+	let saving: string | undefined;
+	function choose(onDevice: boolean) {
+		source.close();
+		if (saving) {
+			void saveDownload(offered, saving, onDevice);
+		} else if (onDevice) {
+			picking = offered;
+			inputLocal.click();
+		} else app.send(cmd.chooserFolder(offered));
+	}
+	local.addEventListener('click', () => choose(true));
+	server.addEventListener('click', () => choose(false));
+	inputLocal.addEventListener('change', () => {
+		const f = inputLocal.files?.[0];
+		inputLocal.value = '';
+		if (f && cfg?.upload && !app.readOnly && !app.waits)
+			void dropUpload([{ f, sub: '' }], { chooser: picking }, cfg.dir || '');
+	});
+	function offerChooser(windowId: number, name?: string) {
+		stopChecking();
+		if (
+			windowId === offered ||
+			!(name ? cfg?.download : cfg?.upload) ||
+			app.readOnly ||
+			app.waits ||
+			document.hidden
+		)
+			return;
+		offered = windowId;
+		saving = name;
+		el('source-title').textContent = name ? '下载到哪里？' : '从哪里选择文件？';
+		el('source-name').textContent = name ?? '';
+		local.textContent = name ? '下载到本机' : '从本机选择';
+		server.textContent = name ? '下载到服务器' : '从服务器选择';
+		source.showModal();
+	}
+
+	async function saveDownload(
+		windowId: number,
+		name: string,
+		onDevice: boolean
+	) {
+		if (!cfg?.download || app.readOnly || app.waits) return;
+		notifyDrop('正在准备下载…');
+		try {
+			const r = await fetch(api('browser-save'), {
+				method: 'POST',
+				headers: dropHeaders,
+				body: JSON.stringify({ window: windowId, name, local: onDevice }),
+				signal: AbortSignal.timeout(10000),
+			});
+			if (!r.ok) throw new Error();
+			const saved: { path: string; name: string } = await r.json();
+			notifyDrop('正在等待 Chrome 完成下载…', 6000);
+			// Chrome renames its .crdownload file once the download is complete.
+			const until = Date.now() + 30 * 60 * 1000;
+			async function ready(delay: number) {
+				if (Date.now() > until) {
+					notifyDrop('等待下载超时，请检查 Chrome 下载记录', 6000);
+					return;
+				}
+				const result = await fetch(
+					api(onDevice ? 'browser-download' : 'download', { path: saved.path }),
+					{
+						method: 'HEAD',
+						cache: 'no-store',
+						signal: AbortSignal.timeout(10000),
+					}
+				).catch(() => null);
+				if (!result || result.status === 404) {
+					setTimeout(() => void ready(Math.min(4000, delay * 2)), delay);
+				} else if (!result.ok) {
+					notifyDrop('无法读取下载文件，请检查 Chrome 下载记录', 6000);
+				} else if (onDevice) {
+					dropToast.hidden = true;
+					download({ op: 'browser-download', ...saved, dir: false });
+				} else {
+					notifyDrop(`已下载到服务器 · ${saved.name}`, 5000);
+					void tree.load(true);
+				}
+			}
+			await ready(300);
+		} catch {
+			notifyDrop('未能自动保存，请检查 Chrome 保存窗口', 6000);
+		}
+	}
+
 	return {
+		checkChooser,
+		offerChooser,
 		setup,
 		close,
 		/** Downloads what is on the desktop's clipboard. */

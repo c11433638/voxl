@@ -133,6 +133,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/files/lane", get(crate::lanes::lane))
         .with_state(state.files.clone());
+    #[cfg(target_os = "linux")]
+    let file_routes = file_routes.route(
+        "/files/browser-download",
+        get(crate::staging::download).with_state(state.files.clone()),
+    );
     use crate::record;
     let record_routes = Router::new()
         .route("/screenshot", get(record::screenshot))
@@ -150,6 +155,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/files/drop/start",
             axum::routing::post(crate::file_drop::start),
+        )
+        .route(
+            "/files/browser-save",
+            axum::routing::post(crate::chooser::save),
         )
         .route("/files/drop", axum::routing::post(crate::file_drop::finish))
         .route(
@@ -806,6 +815,22 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 });
             }
         }
+        #[cfg(target_os = "linux")]
+        "fc-dir" if s.files.upload && !c.waits.load(Ordering::Relaxed) => {
+            if let Ok(window) = rest.parse::<u32>() {
+                let state = s.clone();
+                tokio::task::spawn_blocking(move || crate::chooser::show_folder(&state, window));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        "fc" if (s.files.upload || s.files.download) && !c.waits.load(Ordering::Relaxed) => {
+            let (state, client) = (s.clone(), c.clone());
+            tokio::task::spawn_blocking(move || {
+                if let Some(message) = crate::chooser::offer(&state) {
+                    client.send(Out::Text(message.to_string()));
+                }
+            });
+        }
         // A phone tapped: does it need its keyboard?
         #[cfg(target_os = "linux")]
         "fi" => {
@@ -1181,6 +1206,8 @@ mod tests {
             files: Arc::new(crate::files::Files {
                 #[cfg(target_os = "linux")]
                 drops: Default::default(),
+                #[cfg(target_os = "linux")]
+                staged: Default::default(),
                 root: std::env::temp_dir(),
                 upload: false,
                 download: false,

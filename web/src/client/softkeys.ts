@@ -44,8 +44,34 @@ export function setupSoftKeys(
 		b.type = 'button';
 		b.textContent = label;
 		// Keeps the focus, and so the phone's keyboard, where it is.
-		b.addEventListener('pointerdown', (e) => e.preventDefault());
-		b.addEventListener('click', run);
+		b.addEventListener('mousedown', (e) => e.preventDefault());
+		// Some mobile browsers synthesize a focus-changing mouse tap after
+		// pointerup. Consume only taps, leaving horizontal scrolling native.
+		let tap = false;
+		b.addEventListener('pointerdown', (e) => {
+			e.preventDefault();
+			tap = e.isPrimary && e.pointerType === 'touch';
+		});
+		b.addEventListener('pointercancel', () => {
+			tap = false;
+		});
+		b.addEventListener(
+			'touchend',
+			(e) => {
+				if (!tap || !e.cancelable || e.touches.length) return;
+				tap = false;
+				e.preventDefault();
+				b.click();
+			},
+			{ passive: false }
+		);
+		b.addEventListener('click', () => {
+			run();
+			if (run !== putAway) {
+				kbd.dataset.soft = '1';
+				kbd.focus({ preventScroll: true });
+			}
+		});
 		bar.append(b);
 		return b;
 	};

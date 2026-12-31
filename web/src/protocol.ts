@@ -28,6 +28,7 @@ export type Stripe = [y: number, h: number];
 
 export interface FilesConfig {
 	drop?: boolean;
+	save?: boolean;
 	upload: boolean;
 	download: boolean;
 	/** Folder (relative to the shared root) the panel opens and uploads into. */
@@ -124,6 +125,7 @@ export type ServerMessage =
 	| { t: 'clipFiles'; d: { path: string; dir: boolean }[] }
 	| { t: 'clipHtml'; d: string; text: string | null }
 	| { t: 'mic'; on: boolean }
+	| { t: 'chooser'; window: number; save?: string }
 	/** Whether tap `n` went into a text field. */
 	| { t: 'field'; n: number; on: boolean }
 	| Selected
@@ -145,6 +147,8 @@ export const cmd = {
 	key: (keysym: number, down: boolean) => `k,${keysym},${down ? 1 : 0}`,
 	/** Ask whether the click just sent went into a text field. */
 	field: (n: number) => `fi,${n}`,
+	chooser: 'fc',
+	chooserFolder: (windowId: number) => `fc-dir,${windowId}`,
 	/** Ask what the drag or double click between these heights selected. */
 	selected: (n: number, from: number, to: number) => `se,${n},${from},${to}`,
 	/** Before the second tap of two: the server looks what it changes. */

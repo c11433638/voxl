@@ -141,6 +141,48 @@ impl Windows {
         active.first().copied().filter(|&w| w != 0)
     }
 
+    /// Only Chrome's GTK open dialog. Save and folder dialogs share the same role.
+    pub fn chrome_chooser(&self) -> Option<u32> {
+        let w = self.chrome_dialog()?;
+        self.is_open_dialog(w).then_some(w)
+    }
+
+    pub fn is_open_dialog(&self, w: u32) -> bool {
+        matches!(
+            self.title(w).as_str(),
+            "Open File"
+                | "Open Files"
+                | "Open"
+                | "打开文件"
+                | "打开多个文件"
+                | "打开"
+                | "開啟檔案"
+                | "開啟"
+        )
+    }
+
+    pub fn chrome_dialog(&self) -> Option<u32> {
+        let w = self.active()?;
+        if self.bytes(w, self.atom("WM_WINDOW_ROLE")) != b"GtkFileChooserDialog" {
+            return None;
+        }
+        // With a desktop portal the dialog belongs to GTK's service and
+        // WM_TRANSIENT_FOR identifies the browser that requested it.
+        let mut class = self.class(w);
+        if class.iter().any(|c| c == "xdg-desktop-portal-gtk") {
+            class = self.class(*self.values(w, "WM_TRANSIENT_FOR").first()?);
+        }
+        class
+            .iter()
+            .any(|c| {
+                matches!(
+                    c.as_str(),
+                    "google-chrome" | "chromium" | "chromium-browser"
+                )
+            })
+            .then_some(w)
+    }
+
     /// The windows a person switches between, topmost first.
     pub fn switchable(&self) -> Vec<u32> {
         let normal = self.atom("_NET_WM_WINDOW_TYPE_NORMAL");

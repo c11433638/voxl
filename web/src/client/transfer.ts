@@ -185,7 +185,7 @@ export async function uploadFile(
 		f.lastModified,
 	]);
 	// The same file twice at once: the second goes its own way.
-	const before = running.has(key) ? undefined : unfinished()[key];
+	const before = o.batch || running.has(key) ? undefined : unfinished()[key];
 	const u = before ?? {
 		id: randomId(),
 		sub: o.newSub?.() ?? o.sub ?? '',
@@ -194,6 +194,7 @@ export async function uploadFile(
 	};
 	const where: Record<string, string> = { path: o.dir, name: f.name, id: u.id };
 	if (u.sub) where.sub = u.sub;
+	if (o.batch) where.batch = o.batch;
 
 	/** Whether it is known how much the server has. */
 	let inStep = !before;
@@ -224,7 +225,6 @@ export async function uploadFile(
 		const url = new URL(fileUrl('lane', where), location.href);
 		url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 		url.searchParams.set('total', `${f.size}`);
-		if (o.batch) url.searchParams.set('batch', o.batch);
 		const signal = o.signal ?? new AbortController().signal;
 		let sent = 0;
 		let failures = 0;
