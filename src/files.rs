@@ -175,7 +175,7 @@ impl Files {
     /// `..` are rejected; symlinks are followed only if they stay inside the root.
     // The error is the HTTP response to send, as is usual with axum.
     #[allow(clippy::result_large_err)]
-    fn resolve(&self, rel: &str, must_exist: bool) -> Result<PathBuf, Response> {
+    pub(crate) fn resolve(&self, rel: &str, must_exist: bool) -> Result<PathBuf, Response> {
         let bad = || err(StatusCode::BAD_REQUEST, "invalid path");
         let mut p = self.root.clone();
         for c in Path::new(rel).components() {
@@ -342,9 +342,16 @@ pub async fn send(path: PathBuf, asked: &HeaderMap) -> Response {
     if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
         return zip_folder(path, name);
     }
-    let Ok(mut file) = tokio::fs::File::open(&path).await else {
+    let Ok(file) = tokio::fs::File::open(&path).await else {
         return err(StatusCode::NOT_FOUND, "not found");
     };
+    send_file(file, &name, asked).await
+}
+pub(crate) async fn send_file(
+    mut file: tokio::fs::File,
+    name: &str,
+    asked: &HeaderMap,
+) -> Response {
     let Ok(md) = file.metadata().await else {
         return err(StatusCode::NOT_FOUND, "not found");
     };
@@ -371,7 +378,7 @@ pub async fn send(path: PathBuf, asked: &HeaderMap) -> Response {
             Err(e) => Some((Err(e), None)),
         }
     });
-    let mut h = attachment(&name, "application/octet-stream");
+    let mut h = attachment(name, "application/octet-stream");
     h.insert(header::CONTENT_LENGTH, (md.len() - from).into());
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     if let Ok(v) = tag.parse() {

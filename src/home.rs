@@ -138,7 +138,11 @@ fn data_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![own.unwrap_or_else(|| home_dir().join(".local/share"))];
     let shared = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
     let usual = "/usr/local/share:/usr/share:/var/lib/snapd/desktop";
+    let secondary = std::env::var_os("VOXL_WORKSPACE").is_some();
     for dir in shared.split(':').chain(usual.split(':')) {
+        if secondary && dir.trim_end_matches('/') == "/var/lib/snapd/desktop" {
+            continue;
+        }
         let dir = PathBuf::from(dir.trim_end_matches('/'));
         if dir.is_absolute() && !dirs.contains(&dir) {
             dirs.push(dir);
@@ -257,7 +261,10 @@ fn find_icons(names: HashSet<&str>) -> HashMap<String, PathBuf> {
 /// Where .desktop files are: on the desktop, the user's own and then everyone's.
 fn app_dirs() -> Vec<PathBuf> {
     let menus = data_dirs().into_iter().map(|d| d.join("applications"));
-    std::iter::once(home_dir().join("Desktop"))
+    let desktop = std::env::var_os("VOXL_WORKSPACE_DESKTOP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join("Desktop"));
+    std::iter::once(desktop)
         .chain(menus)
         .collect()
 }
@@ -410,8 +417,8 @@ fn launch(
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     // As a part of voxl's service it would end with that.
-    let service =
-        std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|c| c.contains(".service"));
+    let service = std::env::var_os("VOXL_WORKSPACE").is_none()
+        && std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|c| c.contains(".service"));
     let mut command = if service {
         let mut c = Command::new("systemd-run");
         c.args(["--user", "--scope", "--collect", "--quiet", "--"])

@@ -25,14 +25,15 @@ export function createSession(app: App) {
 
 	// In one browser only the page in front stays connected: a second one would take half
 	// the network and slow down the picture of both.
+	let shared = false;
 	const pages = new BroadcastChannel(`voxl ${location.pathname}`);
 	const claim = () => {
-		if (app.inIframe || document.hidden) return;
+		if (shared || app.inIframe || document.hidden) return;
 		// eslint-disable-next-line unicorn/require-post-message-target-origin -- not a window
 		pages.postMessage('mine');
 	};
 	pages.addEventListener('message', () => {
-		if (app.inIframe || state !== 'on') return;
+		if (shared || app.inIframe || state !== 'on') return;
 		if (document.hidden) leave();
 		else disconnect('已在另一个窗口打开。');
 	});
@@ -89,6 +90,9 @@ export function createSession(app: App) {
 		void fetch('trust', { method: 'POST' }).catch(() => {});
 
 	return {
+		shared: (on: boolean) => {
+			shared = on;
+		},
 		disconnect: () => disconnect(),
 		/** Signed out elsewhere, or the week is over: the page itself shows the login. */
 		async checkLogin() {

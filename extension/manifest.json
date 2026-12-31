@@ -2,9 +2,9 @@
 	"manifest_version": 3,
 	"name": "voxl videos",
 	"description": "Lets voxl play this browser's videos in the player of a phone.",
-	"version": "1.6",
+	"version": "1.9",
 	"minimum_chrome_version": "140",
-	"permissions": ["alarms", "scripting"],
+	"permissions": ["alarms", "scripting", "nativeMessaging"],
 	"host_permissions": ["<all_urls>"],
 	"background": { "service_worker": "background.js" },
 	"content_scripts": [

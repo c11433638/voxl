@@ -11,7 +11,7 @@ pub fn machine(cores: u32) -> bool {
 
 /// What the system has, or what it lets a container have.
 #[cfg(target_os = "linux")]
-fn memory_mb() -> Option<u64> {
+pub(crate) fn memory_mb() -> Option<u64> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
     let kb = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
     let all = kb.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok()? / 1024;

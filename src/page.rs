@@ -24,12 +24,22 @@ macro_rules! script {
     };
 }
 
-pub static FILES: [File; 6] = [
+pub static FILES: [File; 8] = [
     script!("client.js"),
     script!("worker.js"),
     script!("audio.js"),
     script!("mic.js"),
     script!("sw.js"),
+    File {
+        name: "terminal.js",
+        kind: "text/javascript",
+        bytes: include_bytes!("../web/vendor/terminal.js"),
+    },
+    File {
+        name: "hls.js",
+        kind: "text/javascript",
+        bytes: include_bytes!("../web/vendor/hls.js"),
+    },
     File {
         name: "inter.woff2",
         kind: "font/woff2",
@@ -229,6 +239,7 @@ mod tests {
         let plain = html(&HeaderMap::new(), &text);
         assert_eq!(get(&plain, header::CONTENT_ENCODING), "");
         // The font is compressed as it is.
-        assert_eq!(get(&file(5, &zips, None), header::CONTENT_ENCODING), "");
+        let font = FILES.iter().position(|f| f.name == "inter.woff2").unwrap();
+        assert_eq!(get(&file(font, &zips, None), header::CONTENT_ENCODING), "");
     }
 }

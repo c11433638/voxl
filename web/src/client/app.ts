@@ -26,6 +26,19 @@ export interface App {
 	view: { scale: number };
 }
 
+// Strip the one-time reload parameter before passing the query to other endpoints.
+const cleanSearch = location.search.replace(
+	/[?&]_voxl_refresh=[a-f0-9]{16}$/,
+	''
+);
+export const forcedReload = cleanSearch !== location.search;
+if (forcedReload)
+	history.replaceState(
+		history.state,
+		'',
+		location.pathname + cleanSearch + location.hash
+	);
+
 /** The page was opened from the home screen, as an app. */
 export const installed =
 	!!(navigator as Navigator & { standalone?: boolean }).standalone ||

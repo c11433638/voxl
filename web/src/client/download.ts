@@ -84,7 +84,7 @@ async function fetchFile(
 	let blobs: Blob[] = [];
 	let got = 0;
 	let tag = '';
-	for (let tries = 0; ;) {
+	async function attempt() {
 		const stop = new AbortController();
 		const end = () => stop.abort();
 		signal.addEventListener('abort', end);
@@ -113,41 +113,75 @@ async function fetchFile(
 				throw new Refused(explain(d?.error));
 			}
 			if (!r.ok || !r.body) throw new Error(`status ${r.status}`);
-			if (r.status !== 206) {
+			if (r.status === 206) {
+				const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(
+					r.headers.get('Content-Range') ?? ''
+				);
+				if (
+					!got ||
+					!tag ||
+					tag !== r.headers.get('ETag') ||
+					!range ||
+					Number(range[1]) !== got ||
+					Number(range[2]) + 1 !== Number(range[3]) ||
+					Number(range[3]) <= got
+				)
+					throw new Refused('断点续传信息不一致，请重新下载');
+			} else {
 				blobs = [];
 				got = 0;
 			}
 			tag = r.headers.get('ETag') ?? '';
 			const rest = Number(r.headers.get('Content-Length'));
-			const total = rest ? got + rest : 0;
+			const total =
+				r.status === 206
+					? Number(r.headers.get('Content-Range')!.split('/')[1])
+					: rest || 0;
 			const reader = r.body.getReader();
 			for (;;) {
 				if (onIphone && Math.max(total, got) > MOST)
 					throw new Refused('文件太大,请用 Safari 打开远程桌面再下载');
+				// eslint-disable-next-line no-await-in-loop -- consume the stream in order with backpressure.
 				const { done, value } = await reader.read();
 				if (done) break;
 				moving();
-				tries = 0;
 				pieces.push(value);
 				got += value.length;
 				held += value.length;
 				if (held > 8 << 20) keep();
 				progress(got, total);
 			}
-			if (total && got < total) throw new Error('cut short');
+			if (total && got !== total) throw new Error('cut short');
 			keep();
 			return new File(blobs, name, { type: typeOf(name) });
 		} catch (e) {
 			stop.abort();
-			if (signal.aborted || e instanceof Refused) throw e;
 			keep();
-			if (++tries > TRIES)
-				throw new Refused('网络一直不通,请稍后再试', { cause: e });
-			waiting();
-			await pause(Math.min(500 * 2 ** tries, 10000), signal);
+			throw e;
 		} finally {
 			clearTimeout(stall);
 			signal.removeEventListener('abort', end);
+		}
+	}
+	let highWater = 0,
+		tries = 0;
+	for (;;) {
+		signal.throwIfAborted();
+		try {
+			// eslint-disable-next-line no-await-in-loop -- the next request resumes this attempt.
+			return await attempt();
+		} catch (e) {
+			if (signal.aborted || e instanceof Refused) throw e;
+			// A server may ignore Range and send the same prefix on every retry.
+			if (got > highWater) {
+				highWater = got;
+				tries = 0;
+			}
+			if (++tries > TRIES)
+				throw new Refused('网络一直不通,请稍后再试', { cause: e });
+			waiting();
+			// eslint-disable-next-line no-await-in-loop -- back off before retrying.
+			await pause(Math.min(500 * 2 ** tries, 10000), signal);
 		}
 	}
 }
@@ -207,9 +241,12 @@ export function createDownloads(area: HTMLElement, show: () => void) {
 			let seen = false;
 			let other: HTMLButtonElement | null = null;
 			let instead = false;
-			while (row.isConnected && !instead) {
+			let lastReply = since;
+			async function poll() {
 				await pause(seen ? 1000 : 400);
+				if (instead || !row.isConnected) return;
 				const r = await fetch(fileUrl('download-state', { id }), {
+					signal: AbortSignal.timeout(SLOW_MS),
 					cache: 'no-store',
 				}).catch(() => null);
 				if (instead) return;
@@ -219,7 +256,13 @@ export function createDownloads(area: HTMLElement, show: () => void) {
 				const s: Report | null = r?.ok
 					? await r.json().catch(() => null)
 					: null;
-				if (!s) continue;
+				if (instead || !row.isConnected) return;
+				if (!s) {
+					if (performance.now() - lastReply > STALL_MS)
+						return finished('无法获取进度，请查看浏览器下载记录');
+					return true;
+				}
+				lastReply = performance.now();
 				if (s.state) {
 					seen = true;
 					other?.remove();
@@ -240,6 +283,11 @@ export function createDownloads(area: HTMLElement, show: () => void) {
 						void byPage();
 					});
 				}
+				return true;
+			}
+			for (;;) {
+				// eslint-disable-next-line no-await-in-loop -- never overlap progress requests.
+				if (!(await poll())) return;
 			}
 		}
 

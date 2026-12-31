@@ -567,10 +567,23 @@ async fn open(State(p): State<Arc<Push>>, Json(t): Json<Tapped>) -> StatusCode {
         return StatusCode::NOT_FOUND;
     };
     let display = p.display.clone();
+    let names = program.names.clone();
     let raise = move || crate::raise::raise(display.as_deref(), &program);
     match tokio::task::spawn_blocking(raise).await {
         Ok(Ok(true)) => StatusCode::NO_CONTENT,
-        Ok(Ok(false)) => StatusCode::NOT_FOUND,
+        Ok(Ok(false)) => {
+            // No window to raise (browser closed): launch it on the Muse page.
+            if names.iter().any(|n| n == "chromium") {
+                let mut cmd = std::process::Command::new("chromium");
+                cmd.args(["--new-window", "https://muse.ai/"]);
+                if let Some(d) = &p.display { cmd.env("DISPLAY", d); }
+                match cmd.spawn() {
+                    Ok(_) => return StatusCode::NO_CONTENT,
+                    Err(e) => log::warn!("launching chromium for a notification: {e}"),
+                }
+            }
+            StatusCode::NOT_FOUND
+        }
         Ok(Err(e)) => {
             log::warn!("showing a notification's window: {e}");
             StatusCode::INTERNAL_SERVER_ERROR
@@ -676,5 +689,27 @@ mod tests {
         assert_eq!(again.saved.lock().subscriptions.len(), 1);
         assert!(open("b").saved.lock().subscriptions.is_empty());
         let _ = std::fs::remove_file(file);
+    }
+}
+
+impl Push {
+    // Only the device which explicitly requested this reminder.
+    pub async fn reminder(&self, endpoint: &str, body: &str, tag: &str) {
+        let sub = self
+            .saved
+            .lock()
+            .subscriptions
+            .iter()
+            .find(|s| s.endpoint == endpoint)
+            .cloned();
+        if let Some(sub) = sub {
+            let note = Note {
+                title: "Voxl 任务提醒".into(),
+                body: body.into(),
+                tag: tag.into(),
+                from: 0,
+            };
+            let _ = self.send(&sub, &note).await;
+        }
     }
 }

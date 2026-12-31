@@ -351,6 +351,52 @@ picture, too, goes only to the device that was opened, brought to the front, cli
 in last. The others keep their last picture and go on with a tap or a key, or by themselves
 once the one in use is gone. The setting is shared by all devices and off at first.
 
+#### Independent Linux workspaces
+
+In the window switcher (the floating menu on a phone), choose **独立工作区**.
+Workspace 1 keeps your original display. Open `?workspace=1` and `w/2/`
+relative to the server URL to pin two tabs to different displays. Choose the
+same number to share control. The **虚拟桌面** buttons switch the virtual
+desktop for everyone on that display.
+
+The standalone server needs authentication, write access, a systemd user
+session, Xvfb, Xauth, X11 utilities, D-Bus and Xfce. Install PulseAudio for
+separate sound and microphone routing. Extra desktops start on first use.
+Disconnecting stops video delivery. Each
+desktop has its own X clipboard, graphical terminal windows, Chrome profile
+and default transfer folder (`Workspace-2`, etc. under the common file root).
+Use the Google Chrome shortcut on the new desktop. Applications that force
+a single instance for the whole account may reopen on another display.
+All displays run as the same Linux user and share file permissions. Give
+access only to people you trust with the entire account.
+
+Open **管理休眠与关闭** to choose a policy per extra workspace. The server
+saves each choice across restarts. Workspace 1 stays awake. Sleep uses
+the systemd user manager and cgroup v2 freezer. It retains RAM and pauses
+the desktop, its encoder and their applications. Network sessions may
+time out. Reconnecting thaws the workspace.
+
+- **智能休眠** (default) waits ten minutes after the last connection or
+  transfer ends. It checks terminal jobs, common command-line tools and
+  partial downloads in the default transfer folder before freezing.
+  It retries every 15 seconds while a task is detected.
+- **保持运行** keeps the workspace awake. Choose this for important jobs,
+  especially detached programs and in-browser tasks that may be missed.
+- **立即休眠** freezes even busy applications after a short reconnect grace
+  period. Open connections and transfers still prevent sleep.
+
+Manual sleep and shutdown require everyone to disconnect. Closing a
+workspace ends its programs and can discard unsaved work. Automatic
+sleep never closes the workspace. Applications that run in unrelated
+system services are outside the workspace freezer.
+
+Automatic sizing starts at four CPUs and 7,500 MiB. The default is two
+workspaces, four at 15,000 MiB, or eight at 16 CPUs and 30,000 MiB.
+Small-server mode defaults to one. Override with `--workspaces=1` to
+disable or choose up to eight. `--active-workspaces=2` gives two visible
+desktops priority for frame rate (default half the CPU count). Additional
+visible desktops run at up to 10 fps. CPU pressure reduces these limits.
+
 ### For agents and scripts
 
 Screenshots and recordings (start voxl with `VOXL_PASSWORD` set, and send it along):
@@ -544,14 +590,19 @@ On computers the toolbar shows up under the mouse near the top right; drag it an
 it covers something, and double-click its handle to put it back.
 The settings begin with where the delay comes from, in milliseconds: the network's round trip,
 the server and the decoding.
-One of them, on Linux desktops with `ffmpeg`, opens the video that is playing on the desktop
-in the iPhone's own player, a few seconds behind: it holds out on uneven networks, can be
-paused, and goes on in a small window. Any website or program will do. A video in full screen
-looks best, since the desktop turns wide for it. Where the desktop's player says how long the
-video is (browsers do, over MPRIS), the phone's has its usual bar: the desktop's video goes
-where one goes on the phone, which takes a few seconds.
+
+On Linux desktops with `ffmpeg`, start a video and select **图 / 视频** on the toolbar to
+play it in your local browser. Computers open the player in the page. Use **全屏播放**
+for full screen, **画中画** for picture-in-picture where supported, and **回到桌面**
+to resume the desktop. Pressing Escape in the inline player also returns to the desktop.
+iPhones still open their full-screen player. Browsers that need Media Source Extensions
+load the bundled hls.js module from voxl on demand. No local installation is required.
+
+The screen stream runs a few seconds behind and works with any website or program.
+Full-screen video on the remote desktop gives the best results. When the remote player
+reports a duration through MPRIS, you can seek through the video. Seeking takes a few seconds.
 All that is a recording of the screen. With voxl's extension in the desktop's Chromium
-(`python3 extension/install.py`), the phone gets the video itself, from its beginning, and the
+(`python3 extension/install.py`), the local player gets the video itself, from its beginning, and the
 desktop's stays where it is. A playlist, as on X, is passed on in its own quality; a file, as
 in Telegram, and what a page puts together by itself, as YouTube does, are made up to 720p on
 the way. YouTube gives the desktop's browser MP4 only then, which it has up to 1080p.
@@ -576,3 +627,141 @@ encoding on macOS is in progress.
 
 **What's the license?** voxl's code is MIT. It links x264, which is GPL-2.0, so a voxl
 binary, and anything that bundles one, is distributed under the GPL.
+
+### Browser integration on a Linux desktop
+
+**切换窗口** opens the existing window cards on a desktop browser. Filter by
+title and press Enter to activate a match or Escape to dismiss. Phones have
+these cards in the floating menu.
+
+**跨设备中转站** is a temporary inbox for devices signed in to the same
+Linux Voxl server. It is shared across workspaces. It requires a writable
+login and bidirectional clipboard access. Send text directly, paste a screenshot
+or select and drop files with uploads and downloads enabled. Copy text and
+images locally, or download files. Entries are visible to every device with
+this account. Avoid sending passwords and other secrets.
+
+**本页自动同步文字** is off by default. Enable it separately on each receiving
+or sending page and allow clipboard access. While focused, the page checks
+for changes and may replace the local clipboard with incoming text. The
+initial clipboard and existing history are skipped. Reloading turns it off.
+When browsers require a gesture, use **发送剪贴板**, manual paste and **复制**.
+
+The server keeps up to 24 entries and 512 MiB in total. Text is limited to
+256 KiB per entry and files to 96 MiB or the configured upload limit, whichever
+is lower. Old unpinned entries are evicted first. Up to six entries can be
+pinned. All entries expire after 24 hours or when the service restarts.
+Deleting a transfer does not remove copies already taken by another device.
+
+**浏览器终端** shares up to six numbered Bash sessions across all workspaces.
+Choose the same number to share input and output or different numbers to work
+independently. Each tab remembers its selection across navigation. Use **＋**
+to create a session. Long-press or right-click a number to rename or end it.
+Names are shared. New shells use workspace 1's display and remain available
+when an extra desktop sleeps or closes. Sessions inherited from earlier
+versions keep their original environment. Desktop terminal windows still
+belong to their respective desktops.
+
+The browser terminal uses a dedicated tmux server. It requires Linux, /usr/bin/tmux, a signed-in same-origin browser and
+a writable account. The desktop overlay requires an active desktop connection.
+Open `/cli` on the same server for a terminal-only session without desktop
+video, audio or resize. This requires a valid same-origin login and is
+unavailable in exclusive control mode. **终端任务 → 项目** saves a directory
+and a program in this browser. It reuses the existing terminal for that shortcut
+until the session ends. Programs have to be installed on the server.
+The last active terminal client controls the shared tmux window dimensions.
+Disable it with --enable-terminal=false.
+Anyone with control of this desktop can access the same shells with the
+permissions of the voxl service account. **收起** detaches the view.
+**结束 2** asks for confirmation and ends session 2 for all attached
+viewers, including tasks in that terminal. Other sessions stay open.
+You can also type `exit` to end a shell. Reloading can reattach while
+tmux is running.
+
+Open **终端任务** from the toolbar for a list of sessions across workspaces.
+The default label follows the foreground program and current folder. Clear a
+custom name to restore automatic naming. For common interactive CLIs the server
+looks for status cues in the last seven nonempty lines of the visible pane.
+The task list receives a status label, never the captured text. Thinking,
+execution, completion and approval indicators are estimates. Open the session
+to verify what the tool is asking.
+
+**编写** saves a separate draft in tab session storage per terminal. It
+survives a reload. The draft clears after the input is written to the terminal.
+This does not indicate command success. If acknowledgment fails, check the
+output before sending again. Removing an image removes its path from the draft
+and leaves the uploaded file on disk.
+Enter adds a line. **填入** pastes the draft. **发送** also sends Enter, as does
+Ctrl/Command + Enter. Some programs execute pasted lines immediately. With
+uploads enabled, **图片** or pasting a screenshot uploads it to `Voxl-Images`
+in the current workspace's upload directory. Quoted absolute paths are added
+to the draft for review. The CLI needs file access and image support to read
+the pictures. Uploads stay on disk until removed.
+
+The full browser terminal pauses desktop video for this viewer. On computers,
+**小窗** restores desktop video and leaves the desktop interactive. Drag the
+top-left handle to move the window or its bottom-right corner to resize it.
+**铺满** switches back to the full browser terminal.
+
+On a phone, tap the row containing the cursor or **键盘** to bring up
+the system keyboard. Chinese IME candidates are sent on commit. Tapping
+earlier output or scrolling leaves the keyboard closed. Swipe sideways on the shortcut bar. Drag down in the pane or
+use the mouse wheel to read earlier shell output and tap
+**回到底部** to return. The browser shows up to 1,500 lines (256 KiB) of
+plain-text tmux history above the live terminal. Shell scrolling stays
+local to the viewer. On computers, Codex in its alternate screen and
+programs with SGR mouse tracking receive native wheel reports. In
+`less`, a typical notch moves three lines. For other alternate-screen
+programs, one viewport of wheel travel triggers one page movement.
+Phone swipes in alternate-screen applications and the **PgUp** and
+**PgDn** buttons still page the shared view.
+
+**自动提醒** in the terminal watches Bash prompt status for failures and commands
+lasting at least ten seconds. It also checks the displayed text near the cursor
+for common confirmation prompts. This is a heuristic. It needs the page to stay
+connected and a shell that preserves PROMPT_COMMAND. Only the session number and
+status appear in notifications. For reminders after closing the page, use
+**任务结束提醒** instead.
+
+**网络画质** remembers a preference per browser. Auto mode uses round-trip time,
+decoder time, queue depth and frame drops to adjust motion quality while the
+server adapts bitrate. The most recently active viewer sets the shared encoder's
+motion profile. The stored encoder settings and still quality stay unchanged.
+
+The **图 / 视频** button checks for an enlarged foreground image before
+selecting a playing video. This needs extension version 1.8 or later. Shift-click it to go straight to images. Use **播放视频** or
+**查看原图** to switch manually. Choose a visible image in the focused remote
+Chromium tab. The server needs downloads enabled and the remote browser needs the
+voxl extension version 1.7 or later. The viewer needs only a browser. Saving keeps
+the bytes from the page's selected image resource (up to 16 MiB). Copying puts a
+decoded PNG on the clipboard. Canvas drawings, CSS backgrounds, SVGs, inaccessible
+sources and images inside frames are excluded.
+
+**静止文字无损增强** optionally overlays lossless RGB pixels from the captured
+desktop in blocks with sharp edges and flat backgrounds. It uses extra bandwidth
+and is disabled in grayscale data-saving mode. Motion clears the overlay.
+
+The settings panel shows the percentage of the desktop covered by the overlay
+and the ratio of local physical pixels to desktop pixels. Hold **按住对比原画面**
+to temporarily hide the layer without changing the streaming quality.
+
+Under **多窗口位置与大小**, **保存本机窗口布局** remembers positions, sizes and maximization for this browser
+and orientation. Reconnecting, taking control or returning to this orientation
+restores windows that still have the same IDs, process and class. The X11 window
+manager must support EWMH move and resize requests. **取消自动恢复布局** removes
+the current snapshot.
+
+In **任务结束提醒**, choose **终端命令 / CLI**. The list shows foreground jobs
+owned by the server user, grouped by terminal job. Pick the program by its name,
+working directory and terminal number. One-shot commands can notify on exit.
+For interactive tools such as Codex, a reminder can fire after 15, 30 or 60
+seconds without an increase in the selected process's Linux write counter.
+No terminal text or command arguments are read. Network stalls can trigger quiet
+reminders and background writes can delay them. Each reminder fires once.
+
+The same panel also tracks a process by PID and start time, a Chrome download in the
+default transfer folder, or a webpage with a recognized stop-generation button.
+The last option uses the remote extension and reports when the button disappears.
+A stopped process or generation can also mean cancellation or failure. Reminders
+expire after 24 hours or a server restart. Enable **把桌面通知发到本机** before
+creating a reminder for delivery through Web Push while the viewer is closed.

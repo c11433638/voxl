@@ -188,6 +188,9 @@ impl Windows {
         let normal = self.atom("_NET_WM_WINDOW_TYPE_NORMAL");
         let skip = self.atom("_NET_WM_STATE_SKIP_TASKBAR");
         let mut windows = self.values(self.root, "_NET_CLIENT_LIST_STACKING");
+        if windows.is_empty() {
+            windows = self.values(self.root, "_NET_CLIENT_LIST");
+        }
         windows.retain(|&w| {
             let kinds = self.values(w, "_NET_WM_WINDOW_TYPE");
             (kinds.is_empty() || kinds.contains(&normal))
@@ -321,4 +324,110 @@ impl Windows {
         let answer = self.conn.get_input_focus();
         answer.is_ok_and(|c| c.reply().is_ok())
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Placement {
+    id: u32,
+    class: Vec<String>,
+    pid: Option<u32>,
+    x: i32,
+    y: i32,
+    w: u16,
+    h: u16,
+    max: bool,
+}
+impl Windows {
+    fn placement(&self, id: u32, max: bool) -> Option<Placement> {
+        let g = self.conn.get_geometry(id).ok()?.reply().ok()?;
+        let pos = self
+            .conn
+            .translate_coordinates(id, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        let border = self.values(id, "_NET_FRAME_EXTENTS");
+        Some(Placement {
+            id,
+            class: self.class(id),
+            pid: self.values(id, "_NET_WM_PID").first().copied(),
+            x: i32::from(pos.dst_x) - border.first().copied().unwrap_or(0) as i32,
+            y: i32::from(pos.dst_y) - border.get(2).copied().unwrap_or(0) as i32,
+            w: g.width,
+            h: g.height,
+            max,
+        })
+    }
+    fn place(&self, saved: Vec<Placement>) -> Result<usize, ()> {
+        let current = self.ordinary();
+        let screen = self
+            .conn
+            .get_geometry(self.root)
+            .map_err(|_| ())?
+            .reply()
+            .map_err(|_| ())?;
+        let mut count = 0;
+        for p in saved.into_iter().take(128) {
+            let Some(&(_, max)) = current.iter().find(|(id, _)| *id == p.id) else {
+                continue;
+            };
+            if self.class(p.id) != p.class
+                || self.values(p.id, "_NET_WM_PID").first().copied() != p.pid
+            {
+                continue;
+            }
+            if max != p.max {
+                self.maximize(p.id, p.max);
+            }
+            if !p.max {
+                let w = p.w.clamp(1, screen.width);
+                let h = p.h.clamp(1, screen.height);
+                let x = p.x.clamp(0, i32::from(screen.width - w));
+                let y = p.y.clamp(0, i32::from(screen.height - h));
+                self.tell(
+                    p.id,
+                    "_NET_MOVERESIZE_WINDOW",
+                    [
+                        1 | (15 << 8) | (2 << 12),
+                        x as u32,
+                        y as u32,
+                        u32::from(w),
+                        u32::from(h),
+                    ],
+                );
+            }
+            count += 1;
+        }
+        self.sync();
+        Ok(count)
+    }
+}
+
+pub fn layout_routes(display: Option<String>) -> axum::Router {
+    use axum::{extract::State, http::StatusCode, Json};
+    async fn layout(
+        State(display): State<Option<String>>,
+        Json(saved): Json<Option<Vec<Placement>>>,
+    ) -> Result<Json<serde_json::Value>, StatusCode> {
+        tokio::task::spawn_blocking(move || {
+            let win = Windows::open(display.as_deref()).map_err(|_| ())?;
+            if let Some(items) = saved {
+                return win.place(items).map(|n| Json(serde_json::json!(n)));
+            }
+            let list: Vec<_> = win
+                .ordinary()
+                .into_iter()
+                .take(128)
+                .filter_map(|(id, max)| win.placement(id, max))
+                .collect();
+            Ok(Json(serde_json::json!(list)))
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+    }
+    axum::Router::new()
+        .route("/layout", axum::routing::post(layout))
+        .with_state(display)
 }

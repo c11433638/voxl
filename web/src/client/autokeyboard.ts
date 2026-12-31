@@ -11,7 +11,7 @@ import { prefs } from './prefs';
 /** Without an answer by then, there is none. */
 const ANSWER_MS = 4000;
 /** The keyboard should have come up by then; else a button next to the tap offers it. */
-const RAISED_MS = 900;
+const RAISED_MS = 550;
 const OFFER_MS = 6000;
 
 /** Text fields are remembered by where they were tapped; a tap this close (desktop
@@ -20,9 +20,6 @@ const NEAR_X = 200;
 const NEAR_Y = 24;
 const MAX_FIELDS = 8;
 
-/** Between the tap and the change of mode in a remembered field. In the tap itself
- * iPhones may take the focus without bringing up the keyboard, and then keep it so. */
-const KNOWN_MS = 120;
 /** The keyboard takes this long to slide in. */
 const SLIDE_MS = 1200;
 
@@ -32,8 +29,14 @@ let raisedAt = -Infinity;
 function raise(kbd: HTMLTextAreaElement) {
 	raisedAt = performance.now();
 	kbd.dataset.soft = '1';
-	kbd.inputMode = '';
+	kbd.inputMode = 'text';
 	kbd.focus({ preventScroll: true });
+	// Android may leave an already focused input in keyboardless mode.
+	try {
+		(
+			navigator as Navigator & { virtualKeyboard?: { show(): void } }
+		).virtualKeyboard?.show();
+	} catch {}
 }
 
 /** Brings up the phone's keyboard from a click on a button. */
@@ -55,7 +58,10 @@ export function keyboardIsUp(kbd: HTMLTextAreaElement) {
 
 const isUp = () => {
 	const vv = window.visualViewport;
-	return !vv || window.innerHeight - vv.height > 80;
+	return (
+		document.getElementById('edit-keys')?.hidden === false ||
+		(!!vv && window.innerHeight - vv.height > 80)
+	);
 };
 
 export function setupAutoKeyboard(app: App) {
@@ -87,7 +93,7 @@ export function setupAutoKeyboard(app: App) {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	/** The keyboard was brought up because the field is a remembered one. */
 	let guessed = false;
-	let known: ReturnType<typeof setTimeout> | undefined;
+
 	const later = (ms: number, run: () => void) => {
 		clearTimeout(timer);
 		timer = setTimeout(run, ms);
@@ -110,44 +116,47 @@ export function setupAutoKeyboard(app: App) {
 	return {
 		tapped(x: number, y: number) {
 			if (!phone || !prefs.autoKeyboard || app.readOnly) return;
-			if (keyboardIsUp(kbd)) return;
-			clearTimeout(known);
+			if (keyboardIsUp(kbd) && isUp()) return;
+
 			tap = { n: tap.n + 1, x, y };
 			const at = onDesktop(x, y);
-			guessed = false;
-			delete kbd.dataset.soft;
-			kbd.inputMode = 'none';
-			kbd.focus({ preventScroll: true });
-			if (fields.some((f) => near(f, at)))
-				known = setTimeout(() => {
-					if (kbd.inputMode !== 'none') return;
-					guessed = true;
-					raise(kbd);
-				}, KNOWN_MS);
+			// A second tap in a recognized input is a real user gesture.
+			// Safari may reject focus if deferred until the network reply.
+			guessed = fields.some((f) => near(f, at));
+			if (guessed) raiseKeyboard(kbd);
+			else {
+				delete kbd.dataset.soft;
+				kbd.inputMode = 'none';
+				kbd.focus({ preventScroll: true });
+			}
 			asked = at;
 			app.send(cmd.field(tap.n));
 			later(ANSWER_MS, () => {
 				if (kbd.inputMode === 'none') giveUp();
 			});
 		},
-		answer(n: number, on: boolean) {
+		answer(n: number, on: boolean, hint = false) {
 			const at = asked;
 			if (n !== tap.n || !at) return;
 			clearTimeout(timer);
-			clearTimeout(known);
+
 			fields = fields.filter((f) => !near(f, at));
 			if (!on) {
 				asked = null;
 				// A button may have brought it up in the meantime.
 				if (guessed || kbd.inputMode === 'none') giveUp();
-				return;
+				if (!hint) return;
+			} else {
+				asked = null;
+				fields = [at, ...fields].slice(0, MAX_FIELDS);
+				if (kbd.inputMode === 'none') raise(kbd);
 			}
-			asked = null;
-			fields = [at, ...fields].slice(0, MAX_FIELDS);
-			// Not if a button brought it up, or it was put away, in the meantime.
-			if (kbd.inputMode === 'none') raise(kbd);
-			later(RAISED_MS, () => {
-				if (isUp() || document.activeElement !== kbd) return;
+			later(on ? RAISED_MS : 0, () => {
+				if (
+					isUp() ||
+					document.querySelector('dialog[open], #home:not([hidden])')
+				)
+					return;
 				offer.style.left = `${Math.max(8, Math.min(tap.x - 45, window.innerWidth - 110))}px`;
 				offer.style.top = `${Math.max(8, tap.y - 64)}px`;
 				offer.hidden = false;

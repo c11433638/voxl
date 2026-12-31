@@ -114,7 +114,25 @@ pub fn favicon(path: Option<&str>) -> Result<(Bytes, &'static str), String> {
     Ok((Bytes::from(bytes), ctype))
 }
 
-async fn index(State(s): State<AppState>, headers: HeaderMap) -> Response {
+async fn index(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    // A forced reload also needs fresh URLs for immutable assets. The client
+    // propagates the script version to its worker and lazy-loaded modules.
+    if let Some(nonce) = query
+        .as_deref()
+        .and_then(|q| q.rsplit('&').next())
+        .and_then(|part| part.strip_prefix("_voxl_refresh="))
+        .filter(|v| v.len() == 16 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        let html = s
+            .index
+            .replace("client.js?v=", &format!("client.js?v={nonce}_"))
+            .replace("inter.woff2?v=", &format!("inter.woff2?v={nonce}_"));
+        return crate::page::html(&headers, &s.icons.link(&html));
+    }
     crate::page::html(&headers, &s.icons.link(&s.index))
 }
 
@@ -141,6 +159,7 @@ pub fn router(state: AppState) -> Router {
     use crate::record;
     let record_routes = Router::new()
         .route("/screenshot", get(record::screenshot))
+        .route("/text-layer", get(record::text_layer))
         .route("/record", get(record::record))
         .route("/record/start", axum::routing::post(record::start))
         .route("/record/stop", axum::routing::post(record::stop))
@@ -175,6 +194,7 @@ pub fn router(state: AppState) -> Router {
     });
     app.route("/", get(index))
         .route("/index.html", get(index))
+        .route("/cli", get(index))
         .route("/healthz", get(|| async { "ok" }))
         .route("/stats", get(stats))
         .route("/ws", get(ws_handler))
@@ -200,6 +220,7 @@ async fn stats(State(s): State<AppState>) -> Response {
         })
         .collect();
     let body = serde_json::json!({
+        "workspace_fps":s.hub.workspace_fps.load(Ordering::Relaxed),
         "captured": st.captured.load(Ordering::Relaxed),
         "encoded": st.encoded.load(Ordering::Relaxed),
         "bytes": st.bytes.load(Ordering::Relaxed),
@@ -827,6 +848,9 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
             let (state, client) = (s.clone(), c.clone());
             tokio::task::spawn_blocking(move || {
                 if let Some(message) = crate::chooser::offer(&state) {
+                    if client.is_second(&state.hub.clients.lock()) {
+                        return;
+                    }
                     client.send(Out::Text(message.to_string()));
                 }
             });
@@ -838,9 +862,13 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 let (hub, client) = (s.hub.clone(), c.clone());
                 let display = s.display.clone();
                 tokio::spawn(async move {
-                    let on = crate::field::clicked(hub, display).await;
+                    let on = crate::field::clicked(hub.clone(), display).await;
+                    // An I-beam alone can also be selectable text. Offer a manual
+                    // keyboard when the caret was not observable, without forcing it.
+                    let hint = !on
+                        && hub.cursor.lock().as_ref().is_some_and(|c| crate::field::is_ibeam(c));
                     client.send(Out::Text(format!(
-                        "{{\"t\":\"field\",\"n\":{n},\"on\":{on}}}"
+                        "{{\"t\":\"field\",\"n\":{n},\"on\":{on},\"hint\":{hint}}}"
                     )));
                 });
             }
@@ -964,6 +992,15 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
         // t,text: typed as it is, from an input method.
         #[cfg(target_os = "linux")]
         "t" => input(InputEvent::Text(rest.to_string())),
+        // Transient preference of this viewer. Never overwrite the shared tuning file.
+        "profile" if !c.waits.load(Ordering::Relaxed) => {
+            let value = match rest {
+                "smooth" => 1,
+                "hd" => 2,
+                _ => 0,
+            };
+            c.profile.store(value, Ordering::Relaxed);
+        }
         // eco,1: this viewer wants the low-data picture.
         "eco" => {
             c.eco.store(rest == "1", Ordering::Relaxed);

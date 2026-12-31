@@ -1,11 +1,12 @@
 // Toolbar: display picker, on-screen keyboard, trackpad mode, files, microphone and
-// fullscreen buttons. Computers show it when the mouse is there, at the top right or where
+// refresh or fullscreen buttons. Computers show it when the mouse is there, at the top right or where
 // it was dragged (movable.ts); touch devices have it in the floating button's sheet (home.ts).
 import { cmd } from '../protocol';
 import type { Hello } from '../protocol';
 import type { App } from './app';
 import { keyboardIsUp, raiseKeyboard } from './autokeyboard';
 import { el } from './app';
+import { hardRefresh } from './kept';
 import { setupMovable } from './movable';
 
 /** localStorage key that remembers trackpad mode on this device. */
@@ -22,6 +23,7 @@ export function setupToolbar(
 	const kbBtn = el<HTMLButtonElement>('kb-btn');
 	const tpBtn = el<HTMLButtonElement>('tp-btn');
 	const fsBtn = el<HTMLButtonElement>('fs-btn');
+	const refreshBtn = el<HTMLButtonElement>('refresh-btn');
 	const picker = el('display-picker');
 	const displayBtn = el<HTMLButtonElement>('display-btn');
 	const displayLabel = el('display-label');
@@ -179,6 +181,11 @@ export function setupToolbar(
 	});
 	applyTrackpad();
 
+	if (touch) refreshBtn.remove();
+	else {
+		fsBtn.remove();
+		refreshBtn.addEventListener('click', hardRefresh);
+	}
 	if (!document.fullscreenEnabled) fsBtn.style.display = 'none';
 	fsBtn.addEventListener('click', () => {
 		if (document.fullscreenElement) document.exitFullscreen().catch(() => {});

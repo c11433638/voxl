@@ -369,12 +369,35 @@ pub fn router(
         waiting: AtomicU32::new(0),
     });
     Router::new()
+        .route("/watch/detect", post(detect))
         .route("/watch/start", post(start))
         .route("/watch/stay", post(stay))
         .route("/watch/stop", post(stop))
         .route("/watch/note", post(note))
         .route("/watch/{token}/{file}", get(noted))
         .with_state(watch)
+}
+
+// The extension's video selection is also used by the player. Never change
+// its selection while a stream is running.
+async fn detect(State(w): State<Arc<Watch>>) -> axum::Json<bool> {
+    if w.now.lock().is_some() {
+        return axum::Json(true);
+    }
+    // A lightbox can cover a video that is still playing (even in another
+    // frame). Check before selecting a player or falling back to media keys.
+    if w.browser
+        .page_query(serde_json::json!({"what": "foregroundImage"}))
+        .await
+        .is_some_and(|(answer, _)| answer.as_bool() == Some(true))
+    {
+        return axum::Json(false);
+    }
+    let playing = match w.browser.video().await {
+        Some(v) => v.playing,
+        None => w.hub.activity.moving().is_some() && media::playing().await.is_some(),
+    };
+    axum::Json(playing)
 }
 
 /// What streams leave behind when voxl is killed.

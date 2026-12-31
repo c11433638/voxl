@@ -90,7 +90,50 @@ fn video(mp4: Vec<u8>) -> Response {
         .into_response()
 }
 
+// Preserve RGB edges in text-like blocks. Transparent blocks leave photos and
+// gradients to the video decoder. The alpha channel is always zero or opaque.
+fn text_tiles(frame: &Snapshot) -> Vec<u8> {
+    let (w, h) = (frame.width, frame.height);
+    let mut rgba = vec![0; w * h * 4];
+    for top in (0..h).step_by(48) {
+        for left in (0..w).step_by(64) {
+            let right = (left + 64).min(w);
+            let bottom = (top + 48).min(h);
+            let mut flat = 0;
+            let mut edges = 0;
+            for y in top..bottom {
+                let row = &frame.bgrx[(y * w + left) * 4..(y * w + right) * 4];
+                for pair in row.windows(8).step_by(4) {
+                    let delta = (0..3).map(|c| pair[c].abs_diff(pair[c + 4])).max().unwrap();
+                    flat += usize::from(delta <= 3);
+                    edges += usize::from(delta >= 60);
+                }
+            }
+            let area = (bottom - top) * (right - left);
+            if edges < 8 || flat * 2 < area || edges * 3 > area {
+                continue;
+            }
+            for y in top..bottom {
+                for x in left..right {
+                    let i = (y * w + x) * 4;
+                    let b = &frame.bgrx[i..];
+                    rgba[i..i + 4].copy_from_slice(&[b[2], b[1], b[0], 255]);
+                }
+            }
+        }
+    }
+    rgba
+}
+
+pub async fn text_layer(State(r): State<Arc<Recorder>>) -> Response {
+    snapshot(r, true).await
+}
+
 pub async fn screenshot(State(r): State<Arc<Recorder>>) -> Response {
+    snapshot(r, false).await
+}
+
+async fn snapshot(r: Arc<Recorder>, text: bool) -> Response {
     let (tx, rx) = oneshot::channel();
     r.hub.snapshots.lock().push(tx);
     r.hub.wake();
@@ -102,17 +145,31 @@ pub async fn screenshot(State(r): State<Arc<Recorder>>) -> Response {
         let (w, h) = (frame.width as u32, frame.height as u32);
         let mut out = Vec::new();
         let mut enc = png::Encoder::new(&mut out, w, h);
-        enc.set_color(png::ColorType::Rgb);
+        enc.set_color(if text {
+            png::ColorType::Rgba
+        } else {
+            png::ColorType::Rgb
+        });
         enc.set_depth(png::BitDepth::Eight);
         enc.set_compression(png::Compression::Fast);
+        let pixels = if text {
+            text_tiles(&frame)
+        } else {
+            frame.to_rgb()
+        };
+        let covered = if text {
+            pixels.chunks_exact(4).filter(|p| p[3] != 0).count()
+        } else {
+            0
+        };
         enc.write_header()
-            .and_then(|mut w| w.write_image_data(&frame.to_rgb()))
-            .map(|_| out)
+            .and_then(|mut w| w.write_image_data(&pixels))
+            .map(|_| (out, covered))
             .map_err(|e| e.to_string())
     })
     .await;
     match png {
-        Ok(Ok(png)) => {
+        Ok(Ok((png, covered))) => {
             let mut res = (
                 [
                     (header::CONTENT_TYPE, "image/png"),
@@ -121,6 +178,10 @@ pub async fn screenshot(State(r): State<Arc<Recorder>>) -> Response {
                 png,
             )
                 .into_response();
+            if text {
+                res.headers_mut()
+                    .insert("x-voxl-enhanced", header::HeaderValue::from(covered as u64));
+            }
             // For `/wait?change&since=`: changes after this screenshot.
             res.headers_mut()
                 .insert("x-voxl-seq", header::HeaderValue::from(seq));
@@ -286,6 +347,24 @@ pub async fn stop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_overlay_preserves_pixels_and_skips_flat_blocks() {
+        let mut shot = Snapshot {
+            width: 65,
+            height: 49,
+            bgrx: vec![255; 65 * 49 * 4],
+            seq: 0,
+        };
+        for y in 2..20 {
+            let i = (65 * y + 7) * 4;
+            shot.bgrx[i..i + 4].copy_from_slice(&[30, 20, 10, 0]);
+        }
+        let layer = text_tiles(&shot);
+        let at = (2 * 65 + 7) * 4;
+        assert_eq!(&layer[at..at + 4], &[10, 20, 30, 255]);
+        assert_eq!(layer.last(), Some(&0));
+    }
 
     #[test]
     fn record_len_is_positive_and_capped() {

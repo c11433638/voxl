@@ -35,6 +35,7 @@ pub struct VideoConfig {
 }
 
 struct Job {
+    profile: u32,
     buf: Box<I420>,
     idx: usize,
     force_idr: bool,
@@ -821,7 +822,14 @@ fn capture_loop(
         if hub.touched.swap(false, Ordering::Relaxed) {
             pace.hurry(now);
         }
-        let rem = pace.wait(now, cap.damaged || want_key);
+        let mut rem = pace.wait(now, cap.damaged || want_key);
+        let ceiling = hub.workspace_fps.load(Ordering::Relaxed);
+        if ceiling > 0 && !want_key {
+            rem = rem.max(
+                Duration::from_secs_f64(1.0 / ceiling as f64)
+                    .saturating_sub(now.duration_since(pace.last)),
+            );
+        }
         if !rem.is_zero() {
             wait_any(
                 &[hub.waker.waitable()],
@@ -1000,6 +1008,11 @@ fn capture_loop(
         next_idx = 1 - idx;
         if job_tx
             .send(Job {
+                // One encoder serves all viewers. Follow the most recently used one.
+                profile: clients
+                    .iter()
+                    .max_by_key(|c| *c.used.lock())
+                    .map_or(0, |c| c.profile.load(Ordering::Relaxed)),
                 buf,
                 idx,
                 force_idr: want_key,
@@ -1490,7 +1503,11 @@ fn encode_loop(
         }
         let target = hub.target_kbps.load(Ordering::Relaxed);
         let want_crf = match (hub.gray.load(Ordering::Relaxed), job.paintover) {
-            (false, false) => crf,
+            (false, false) => match job.profile {
+                1 => (crf + 5.0).min(51.0),
+                2 => crf.min(18.0),
+                _ => crf,
+            },
             (false, true) => po_crf,
             (true, false) => crf + ECO_CRF,
             (true, true) => crf,

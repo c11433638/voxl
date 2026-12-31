@@ -130,7 +130,8 @@ interface Unfinished {
 	sub: string;
 	at: number;
 }
-const UNFINISHED_KEY = 'voxl-uploads';
+const UNFINISHED_KEY =
+	'voxl-uploads' + (location.pathname === '/' ? '' : location.pathname);
 /** The server keeps the pieces a little longer. */
 const UNFINISHED_MS = 20 * 3600 * 1000;
 

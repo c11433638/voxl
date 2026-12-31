@@ -1,4 +1,4 @@
-// Videos of the desktop in the iPhone's own player: the server makes a live stream of the
+// Videos of the desktop in the local browser's player: the server makes a live stream of the
 // part of the screen where one plays (src/watch.rs), a few seconds behind. Meanwhile the
 // page itself takes neither pictures nor sound.
 //
@@ -9,8 +9,9 @@
 // When the server knows how long the video is, the stream has all of it, and the player its
 // usual bar: the desktop's video goes where the player goes.
 import type { App } from './app';
-import { el } from './app';
+import { el, withVersion } from './app';
 import { notice } from './notice';
+import { gallery } from './local';
 import { WAITING } from './waiting';
 
 /** What iPhones add to videos. */
@@ -43,6 +44,28 @@ interface Still {
 }
 
 const HLS = 'application/vnd.apple.mpegurl';
+
+// The vendored ESM build is fetched only for a player that needs Media Source.
+interface HlsPlayer {
+	attachMedia(video: HTMLVideoElement): void;
+	loadSource(url: string): void;
+	destroy(): void;
+	on(
+		event: string,
+		callback: (event: string, data: { fatal: boolean; details: string }) => void
+	): void;
+}
+interface HlsModule {
+	default: {
+		new (options: {
+			startPosition: number;
+			enableWorker: boolean;
+			backBufferLength: number;
+		}): HlsPlayer;
+		Events: { ERROR: string };
+	};
+}
+const loadHls = (): Promise<HlsModule> => import(withVersion('./hls.js'));
 
 const token = () =>
 	Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
@@ -80,6 +103,14 @@ export function createWatch(
 	let video = player();
 	/** It has been the player already. */
 	let used = false;
+	const touch = matchMedia('(pointer: coarse)').matches;
+	const native = !!video.canPlayType(HLS);
+	// Chromium may advertise HLS without supporting all of our TS playlists.
+	const mse =
+		typeof MediaSource !== 'undefined' &&
+		MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E, mp4a.40.2"');
+	const useMse = mse && (!native || (!touch && !video.webkitEnterFullscreen));
+
 	let end: (() => void) | null = null;
 
 	const over = document.createElement('div');
@@ -92,13 +123,25 @@ export function createWatch(
 	});
 	const back = control('回到桌面', () => end?.());
 	const row = document.createElement('div');
-	row.append(whole, back);
+	const pip = control('画中画', () => {
+		void video
+			.requestPictureInPicture()
+			.catch(() => notice('当前无法进入画中画。'));
+	});
+	pip.hidden = true;
+	const photos = control('查看原图', () => {
+		end?.();
+		void gallery(begin);
+	});
+	row.append(whole, pip, photos, back);
 	over.append(video, text, row);
 	document.body.append(over);
 
 	const isWhole = () =>
 		!!video.webkitDisplayingFullscreen || document.fullscreenElement === video;
-	const isSmall = () => video.webkitPresentationMode === 'picture-in-picture';
+	const isSmall = () =>
+		document.pictureInPictureElement === video ||
+		video.webkitPresentationMode === 'picture-in-picture';
 
 	/** For the server's log: nobody sees a phone's console. */
 	const note = (what: string) => {
@@ -119,6 +162,12 @@ export function createWatch(
 
 	function enter(when: string) {
 		if (isWhole()) return;
+		if (!touch && when !== 'button') return;
+		if ((!touch || !video.webkitEnterFullscreen) && video.requestFullscreen) {
+			if (when === 'button' || when === 'tap')
+				void video.requestFullscreen().catch(() => (whole.hidden = false));
+			return;
+		}
 		try {
 			video.webkitEnterFullscreen?.();
 		} catch (err) {
@@ -155,6 +204,7 @@ export function createWatch(
 		let of = '';
 		/** The stream has taken the clip's place, and plays. */
 		let streaming = false;
+		let hls: HlsPlayer | undefined;
 		let since = 0;
 		let live = false;
 		/** Where a whole video begins (seconds); null in a live stream. */
@@ -165,20 +215,26 @@ export function createWatch(
 			end = null;
 			events.abort();
 			clearInterval(stay);
-			if (isWhole()) video.webkitExitFullscreen?.();
+			if (document.pictureInPictureElement === video)
+				void document.exitPictureInPicture().catch(() => {});
+			if (document.fullscreenElement === video)
+				void document.exitFullscreen().catch(() => {});
+			else if (isWhole()) video.webkitExitFullscreen?.();
+			hls?.destroy();
 			video.pause();
 			video.removeAttribute('src');
 			video.load();
 			over.hidden = true;
 			void ask('stop', of + at).catch(() => {});
 			changed(true, true);
+			if (!touch && !app.waits) app.kbd.focus({ preventScroll: true });
 		};
 		const failed = (why: unknown) => {
 			if (signal.aborted) return;
 			note(`failed: ${String(why)}, ${state()}`);
 			// Not while it opens.
 			void opened.then(() => signal.aborted || end?.());
-			notice('没能用手机播放器打开。请先让视频在桌面上播放,再试一次。', 8000);
+			notice('没能用本机播放器打开。请先让视频在桌面上播放,再试一次。', 8000);
 		};
 		const on = (name: string, heard: () => void) =>
 			video.addEventListener(name, heard, { signal });
@@ -190,6 +246,7 @@ export function createWatch(
 			});
 
 		const opened = new Promise<void>((done) => {
+			if (!touch) return done();
 			const soon = () => setTimeout(done, OPENING_MS);
 			on('webkitbeginfullscreen', soon);
 			on('fullscreenchange', soon);
@@ -201,10 +258,15 @@ export function createWatch(
 			const mine = token();
 			const list = `watch/${mine}/live.m3u8`;
 			of = mine;
+			streaming = false;
+			hls?.destroy();
+			hls = undefined;
+			pip.hidden = true;
 			live = false;
 			from = null;
 			try {
 				const answers = Promise.all([
+					useMse ? loadHls() : undefined,
 					ask('start', mine + how),
 					// Answered once there is enough to play.
 					fetch(list, { signal }),
@@ -213,17 +275,37 @@ export function createWatch(
 				await opened;
 				if (signal.aborted || of !== mine) return;
 				// The player waits by itself for the list, which saves a round trip.
-				streaming = true;
-				since = performance.now();
-				video.src = list;
-				play();
-				const [started, r] = await answers;
+				if (!useMse) {
+					streaming = true;
+					since = performance.now();
+					video.src = list;
+					play();
+				}
+				const [module, started, r] = await answers;
 				const answer = await r.text();
 				const at = /TIME-OFFSET=([\d.]+)/.exec(answer);
 				if (signal.aborted || of !== mine) return;
 				if (!started.ok || !r.ok)
 					return failed(`${started.status} ${r.status}`);
 				from = at && Number(at[1]);
+				if (module) {
+					const Hls = module.default;
+					const engine = new Hls({
+						startPosition: from ?? -1,
+						enableWorker: false,
+						backBufferLength: 30,
+					});
+					hls = engine;
+					engine.on(Hls.Events.ERROR, (_, error) => {
+						if (error.fatal && !signal.aborted && of === mine)
+							stuck(error.details);
+					});
+					streaming = true;
+					since = performance.now();
+					engine.attachMedia(video);
+					engine.loadSource(list);
+					play();
+				}
 			} catch (err) {
 				if (of === mine) failed(err);
 				return;
@@ -267,12 +349,17 @@ export function createWatch(
 			setTimeout(() => {
 				if (signal.aborted) return;
 				mode();
-				if (isSmall() || isWhole()) return;
+				if (!touch || isSmall() || isWhole()) return;
 				// Put away by hand, unless the change to the stream did it.
 				if (swapping) note('left the whole screen for the stream');
 				else end?.();
 			}, 300);
 		};
+		on('enterpictureinpicture', mode);
+		on('leavepictureinpicture', () => {
+			mode();
+			if (!touch) video.focus();
+		});
 		on('webkitbeginfullscreen', () => {
 			note(
 				`opened after ${seconds()} s with the ${streaming ? 'stream' : 'clip'}`
@@ -297,6 +384,7 @@ export function createWatch(
 		on('playing', () => {
 			if (!streaming || live) return;
 			live = true;
+			pip.hidden = touch || !document.pictureInPictureEnabled;
 			const after = seconds();
 			text.textContent = '';
 			enter('playing');
@@ -318,26 +406,82 @@ export function createWatch(
 
 		text.textContent = '正在接上桌面的视频,要等几秒…';
 		over.hidden = false;
-		whole.hidden = true;
+		whole.hidden = touch;
+		if (!touch) {
+			video.focus();
+			over.addEventListener(
+				'keydown',
+				(e) => {
+					if (e.key === 'Escape' && !isWhole()) end?.();
+				},
+				{ signal }
+			);
+		}
+		window.addEventListener('pagehide', () => end?.(), { signal });
 		play();
 		enter('tap');
 		changed(false, false);
 
 		void open();
 	}
-	button.addEventListener('click', begin);
-
-	const able =
-		matchMedia('(pointer: coarse)').matches && !!video.canPlayType(HLS);
-	let can = false;
-	el('home-ball').addEventListener('click', () => can && prepare());
+	const able = native || mse;
+	let can = false,
+		images = false;
+	// Prime the phone player and check the page while the toolbar opens. A
+	// synchronous play from the subsequent tap preserves iOS user activation.
+	let checked = 0,
+		playing: boolean | undefined;
+	let pending: Promise<boolean> | undefined;
+	function probe() {
+		if (pending) return pending;
+		playing = undefined;
+		pending = fetch('watch/detect' + location.search, {
+			method: 'POST',
+			signal: AbortSignal.timeout(1800),
+		})
+			.then(async (r) => r.ok && (await r.json()) === true)
+			.catch(() => false)
+			.then((found) => {
+				checked = performance.now();
+				playing = found;
+				pending = undefined;
+				return found;
+			});
+		return pending;
+	}
+	el('home-ball').addEventListener('click', () => {
+		if (can) prepare();
+		if (can && images && !end) void probe();
+	});
+	button.addEventListener('click', async (e) => {
+		if (button.disabled || app.waits || app.readOnly) return;
+		if (!can || (e.shiftKey && images)) {
+			void gallery(can ? begin : undefined);
+			return;
+		}
+		if (!images || end) {
+			begin();
+			return;
+		}
+		const cached =
+			touch && performance.now() - checked < 2500 ? playing : undefined;
+		button.disabled = true;
+		const found = cached ?? (await probe());
+		button.disabled = false;
+		checked = 0;
+		playing = undefined;
+		if (!app.desk.w || app.waits || app.readOnly || document.hidden) return;
+		if (found) begin();
+		else void gallery(begin);
+	});
 	return {
-		/** From each hello: whether the server can do this. */
-		setup(server: boolean) {
+		setup(server: boolean, pictures: boolean) {
 			can = server && able && !app.readOnly;
-			app.tools.classList.toggle('watch', can);
+			images = pictures && !app.readOnly;
+			photos.hidden = !images;
+			app.tools.classList.toggle('watch', can || images);
 		},
-		/** A phone's player is open, or about to be. */
+		/** The local player is open, or about to be. */
 		active: () => !!end,
 	};
 }

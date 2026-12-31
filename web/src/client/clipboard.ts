@@ -23,7 +23,8 @@ export function createClipboard(app: App) {
 		if (
 			pending === null ||
 			!navigator.clipboard ||
-			(app.inIframe && !document.hasFocus())
+			document.hidden ||
+			!document.hasFocus()
 		)
 			return;
 		void write(pending);
@@ -49,7 +50,12 @@ export function createClipboard(app: App) {
 		// Newer than what still waited to be written here.
 		pending = null;
 	}
-	window.addEventListener('focus', flush);
+	window.addEventListener('blur', () => {
+		pending = null;
+	});
+	window.addEventListener('focus', () => {
+		pending = null;
+	});
 
 	return {
 		flush,

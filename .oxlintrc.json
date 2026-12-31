@@ -10,5 +10,10 @@
 		"browser": true,
 		"es2022": true
 	},
-	"ignorePatterns": ["target/**", "node_modules/**", "bench/**"]
+	"ignorePatterns": [
+		"target/**",
+		"node_modules/**",
+		"bench/**",
+		"web/vendor/**"
+	]
 }
