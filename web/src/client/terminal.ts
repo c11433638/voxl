@@ -364,8 +364,7 @@ export function setupTerminal(
 			wheelSum = 0,
 			lastWheel = 0;
 		let pendingScroll = 0,
-			pendingAt = 0,
-			pendingTouch = false;
+			pendingAt = 0;
 		let col = 1,
 			wheelRow = 1,
 			queued = 0,
@@ -391,20 +390,42 @@ export function setupTerminal(
 			}
 			queued = 0;
 		}
-		function scrollByPixels(delta: number, touch: boolean) {
+		function wheelPosition(point: MouseEvent | Touch) {
+			const rect = (
+				live.querySelector('.xterm-screen') ?? live
+			).getBoundingClientRect();
+			col = Math.max(
+				1,
+				Math.min(
+					term.cols,
+					1 +
+						Math.floor(
+							((point.clientX - rect.left) * term.cols) / (rect.width || 1)
+						)
+				)
+			);
+			wheelRow = Math.max(
+				1,
+				Math.min(
+					term.rows,
+					1 +
+						Math.floor(
+							((point.clientY - rect.top) * term.rows) / (rect.height || 1)
+						)
+				)
+			);
+		}
+		function scrollByPixels(delta: number) {
 			if (paging) {
 				const now = performance.now();
 				if (now - lastWheel > 250 || Math.sign(delta) !== Math.sign(wheelSum))
 					wheelSum = 0;
 				lastWheel = now;
 				wheelSum += delta;
-				// Preserve phone gestures. Only page a non-mouse-aware TUI
-				// after a full viewport of wheel travel.
-				if (touch || mode === 'paging') {
-					if (
-						Math.abs(wheelSum) >=
-						(touch ? 60 : Math.max(240, host.clientHeight))
-					) {
+				// Only fall back to page keys when the application has no
+				// wheel or line scrolling support.
+				if (mode === 'paging') {
+					if (Math.abs(wheelSum) >= Math.max(240, host.clientHeight)) {
 						send(wheelSum < 0 ? '\x1b[5~' : '\x1b[6~');
 						wheelSum = 0;
 					}
@@ -420,7 +441,6 @@ export function setupTerminal(
 			}
 			if (host.scrollHeight <= host.clientHeight && delta < 0) {
 				pendingAt = performance.now();
-				pendingTouch = touch;
 				pendingScroll = Math.max(-host.clientHeight, pendingScroll + delta);
 				fetchHistory();
 				return;
@@ -434,23 +454,7 @@ export function setupTerminal(
 				e.preventDefault();
 				e.stopPropagation();
 				fetchHistory();
-				const rect = (
-					live.querySelector('.xterm-screen') ?? live
-				).getBoundingClientRect();
-				col = Math.max(
-					1,
-					Math.min(
-						term.cols,
-						1 + Math.floor(((e.clientX - rect.left) * term.cols) / rect.width)
-					)
-				);
-				wheelRow = Math.max(
-					1,
-					Math.min(
-						term.rows,
-						1 + Math.floor(((e.clientY - rect.top) * term.rows) / rect.height)
-					)
-				);
+				wheelPosition(e);
 				// Chrome reports a wheel notch as 100 or 120 pixels, Firefox
 				// typically reports three lines. Keep small trackpad deltas.
 				const amount = Math.abs(e.deltaY);
@@ -462,7 +466,7 @@ export function setupTerminal(
 							: amount >= 80 && amount <= 125
 								? Math.sign(e.deltaY) * 60
 								: e.deltaY;
-				scrollByPixels(pixels, false);
+				scrollByPixels(pixels);
 			},
 			{ capture: true, passive: false }
 		);
@@ -493,6 +497,7 @@ export function setupTerminal(
 					e.touches.length === 1
 						? { y: t.clientY, time: e.timeStamp }
 						: undefined;
+				if (finger) wheelPosition(t);
 				tap =
 					finger && inInputRow(t.clientY)
 						? { x: t.clientX, y: t.clientY, time: e.timeStamp }
@@ -520,7 +525,7 @@ export function setupTerminal(
 				);
 				finger.y = t.clientY;
 				finger.time = e.timeStamp;
-				scrollByPixels(dy, true);
+				scrollByPixels(dy);
 			},
 			{ capture: true, passive: false }
 		);
@@ -719,7 +724,7 @@ export function setupTerminal(
 							performance.now() - pendingAt < 800 &&
 							(paging || history.textContent)
 						)
-							scrollByPixels(delta, pendingTouch);
+							scrollByPixels(delta);
 					}
 					return;
 				}
