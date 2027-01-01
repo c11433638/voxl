@@ -1296,6 +1296,7 @@ export function setupTerminal(
 		keyButton('Esc', '\x1b'),
 		keyButton('Tab', '\t'),
 		keyButton('Ctrl+C', '\x03'),
+		...(mobile ? [keyButton('Shift+←', '\x1b[1;2D')] : []),
 		keyButton('←', '\x1b[D'),
 		keyButton('↑', '\x1b[A'),
 		keyButton('↓', '\x1b[B'),
