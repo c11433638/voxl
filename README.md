@@ -181,6 +181,7 @@ for smooth scrolling. voxl accepts selkies' command-line flags; other selkies fl
 | `--allowed-origins`                                            | none                               | other sites whose pages may connect, such as a page that embeds voxl's client (`*` any site)                      |
 | `--tls`                                                        | `false`                            | serve HTTPS with a self-signed certificate, made on first start and reused (see [HTTPS](#https))                  |
 | `--tls-cert`, `--tls-key`                                      | none                               | serve HTTPS with this PEM certificate chain and key                                                               |
+| `--advertise`                                                  | `false`                            | announce voxl on the local network over mDNS/Bonjour as `_voxl._tcp` (see [Local network discovery](#local-network-discovery)) |
 | `--files-root`                                                 | `$HOME`                            | folder the Files panel can see; nothing outside it is reachable                                                   |
 | `--upload-dir`                                                 | `Downloads`                        | folder (under the root) the panel opens and uploads into; created on first upload                                 |
 | `--max-upload-mb`                                              | `0` (no limit)                     | largest accepted upload                                                                                           |
@@ -525,6 +526,37 @@ names; delete it to make a new one. Over HTTPS, open `https://`: a browser that 
 ```sh
 voxl --addr=0.0.0.0 --tls
 ```
+
+### Local network discovery
+
+`--advertise` publishes voxl on the local network over mDNS/Bonjour as `_voxl._tcp`, so
+clients on the same LAN can list running servers without asking for an IP address. On
+macOS and Windows, pair it with `--addr=0.0.0.0` (or a specific LAN address), since
+voxl refuses to advertise a loopback-only listener:
+
+```sh
+voxl --addr=0.0.0.0 --tls --advertise
+```
+
+Each instance is advertised under the machine's host name on voxl's listening port, with
+only the addresses voxl is reachable on and minimal TXT records: `os`, `v` (version),
+`tls` (`0` or `1`), and when TLS is on, `fp` (the first 16 hex digits of the leaf
+certificate's SHA-256). Passwords, tokens, sign-in links and user names are never
+published.
+
+After discovering a service, clients should connect to its resolved IP address rather
+than its `.local` host name: voxl only accepts a `Host` header that is an IP address or
+`localhost` (see [Hosts and origins](#hosts-and-origins)), so requests for a `.local`
+name are refused with 403 unless that name is listed in `--allowed-hosts`. With `--tls`,
+the self-signed certificate is not issued by a trusted CA (and with `--addr=0.0.0.0` or
+`::` it does not list LAN IPs in its SANs), so the client has to inspect, accept and pin
+the certificate presented during the TLS handshake; the `fp` TXT record is only an
+unauthenticated hint, never proof of identity.
+
+Advertising is off by default because on Linux voxl listens on `0.0.0.0` out of the box
+and often runs in cloud VMs or sandboxes that shouldn't announce themselves. Some
+networks — guest Wi-Fi with client isolation, segmented VLANs, and most VPNs — block
+mDNS multicast; connect by IP or host name there.
 
 ## FAQ
 

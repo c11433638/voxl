@@ -22,6 +22,8 @@ Server:
   --wt-cert, --wt-key           optional PEM chain and key (default: pinned ephemeral certificate)
   --wt-origins LIST             public HTTPS origins, comma separated ($VOXL_WT_ORIGINS)
   --tls-cert, --tls-key         serve HTTPS with this PEM certificate chain and key
+  --advertise                   announce voxl on the local network over
+                                mDNS/Bonjour as _voxl._tcp (default false)
 
 Login:
   --enable-basic-auth           ask for a password (default true)
