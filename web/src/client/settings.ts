@@ -14,7 +14,7 @@ import type { Keyboard, Modifier } from './keyboard';
 import { createLogins } from './logins';
 import { placeBeside } from './movable';
 import { notice } from './notice';
-import { prefs, savePrefs, SPEEDS } from './prefs';
+import { FOLLOW_PERCENTAGES, prefs, savePrefs, SPEEDS } from './prefs';
 import { canPush, type Push } from './push';
 import type { createResize } from './resize';
 import type { Routes } from './routes';
@@ -234,27 +234,36 @@ export function setupSettings(
 
 	const sizes = document.createElement('select');
 	sizes.addEventListener('change', () => {
-		if (resize.isPhone) resize.pickPhone(sizes.value);
-		else
-			resize.pick(
-				sizes.value
-					? (sizes.value.split('x').map(Number) as [number, number])
-					: null
-			);
+		if (resize.isPhone) return resize.pickPhone(sizes.value);
+		if (sizes.value.includes('x')) {
+			const [w, h] = sizes.value.split('x').map(Number);
+			resize.pick([w, h]);
+			return setSize(w, h);
+		}
+		resize.pick(null, Number(sizes.value));
+		// A rounded or capped size may not trigger another hello.
+		setSize(app.desk.w, app.desk.h);
 	});
 	row('分辨率', sizes);
 	/** From each hello: the desktop's size now. */
 	function setSize(w: number, h: number) {
-		sizes.parentElement!.hidden = !resize.canPick();
+		sizes.parentElement!.hidden = !resize.canPick() && !resize.canFollow();
 		if (resize.isPhone) return setPhoneSize();
+		const following = prefs.follow || !resize.canPick();
 		const now = `${w}x${h}`;
 		const list = SIZES.map((s) => s.join('x'));
-		if (!list.includes(now)) list.unshift(now);
-		sizes.replaceChildren(
-			new Option(prefs.follow ? `跟随窗口(${w}×${h})` : '跟随窗口', ''),
-			...list.map(sizeOption)
-		);
-		sizes.value = prefs.follow ? '' : now;
+		if (!following && !list.includes(now)) list.unshift(now);
+		const options = FOLLOW_PERCENTAGES.map((percent) => {
+			const current = following && percent === prefs.followPercent;
+			return new Option(
+				`跟随窗口 ${percent}%${current ? ` (${w}×${h})` : ''}`,
+				String(percent)
+			);
+		});
+		sizes.replaceChildren(group('按窗口比例调整', options));
+		if (resize.canPick())
+			sizes.append(group('固定分辨率', list.map(sizeOption)));
+		sizes.value = following ? String(prefs.followPercent) : now;
 	}
 
 	function setPhoneSize() {

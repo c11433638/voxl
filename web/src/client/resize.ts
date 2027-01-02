@@ -1,5 +1,5 @@
 // Dynamic resolution: ask the server for a desktop that matches this window, so it
-// is shown 1:1 instead of being scaled down. Sent on connect and, debounced, when
+// can follow the window at a chosen percentage. Sent on connect and, debounced, when
 // the window changes size (sidebar drags, fullscreen, rotating a tablet).
 import { cmd } from '../protocol';
 import type { App } from './app';
@@ -54,6 +54,13 @@ export function createResize(app: App) {
 		let s = override > 0 ? override : scale;
 		if (phoneOnly && isPhone)
 			s = times * Math.max(s, MIN_DESK_SIDE / Math.min(full.w, full.h));
+		else if (!isPhone && prefs.followPercent < 100) {
+			// Stop shrinking both axes together at the server's minimum.
+			s = Math.min(
+				s,
+				Math.max((s * prefs.followPercent) / 100, 640 / full.w, 480 / full.h)
+			);
+		}
 		return [Math.round(full.w * s), Math.round(full.h * s)];
 	}
 	function send() {
@@ -113,6 +120,7 @@ export function createResize(app: App) {
 		claim,
 		/** Whether this viewer may pick the desktop's size. */
 		canPick: () => phoneOnly,
+		canFollow: () => scale > 0 && !isPhone,
 		/** The size that a phone gets for so many times the usual one. */
 		size(times: number): [w: number, h: number] {
 			if (!full.w) measure();
@@ -126,8 +134,11 @@ export function createResize(app: App) {
 			claim();
 		},
 		/** Picks a size, or null to follow this window. */
-		pick(size: [w: number, h: number] | null) {
-			savePrefs({ follow: !size });
+		pick(
+			size: [w: number, h: number] | null,
+			followPercent = prefs.followPercent
+		) {
+			savePrefs({ follow: !size, followPercent });
 			mine = true;
 			claimed = performance.now();
 			if (size) app.send(cmd.resolution(...size));

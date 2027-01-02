@@ -755,6 +755,12 @@ connected and a shell that preserves PROMPT_COMMAND. Only the session number and
 status appear in notifications. For reminders after closing the page, use
 **任务结束提醒** instead.
 
+In **设置 → 分辨率**, choose **跟随窗口** and a percentage to resize the remote
+desktop with this browser window. At 75%, a desktop that would normally be
+2560 × 1440 becomes 1920 × 1080. The browser remembers the percentage.
+Server limits and video alignment still apply. Fixed sizes and phone controls
+work independently.
+
 **网络画质** remembers a preference per browser. Auto mode uses round-trip time,
 decoder time, queue depth and frame drops to adjust motion quality while the
 server adapts bitrate. The most recently active viewer sets the shared encoder's

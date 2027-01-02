@@ -12,6 +12,8 @@ export interface Prefs {
 	autoKeyboard: boolean;
 	/** Keep the desktop at the size of this browser's window. */
 	follow: boolean;
+	/** Percentage of the usual desktop size while following the window. */
+	followPercent: number;
 	/** Phones: the desktop's size (resize.ts), "1280x720" or how many times the usual one,
 	 * which has the phone's shape and turns with it. */
 	phoneSize: string;
@@ -19,6 +21,7 @@ export interface Prefs {
 
 /** The key the first version of the wheel settings used; the rest joined them there. */
 const KEY = 'voxl-wheel';
+export const FOLLOW_PERCENTAGES = [100, 90, 80, 75, 67, 60, 50];
 export const SPEEDS = [0.5, 1, 2, 3];
 
 function load(): Prefs {
@@ -34,6 +37,8 @@ function load(): Prefs {
 		sharp: !!saved?.sharp,
 		autoKeyboard: saved?.autoKeyboard !== false,
 		follow: !!saved?.follow,
+		followPercent:
+			FOLLOW_PERCENTAGES.find((n) => n === saved?.followPercent) ?? 100,
 		phoneSize: /^\d+(x\d+|\.\d+)?$/.test(saved?.phoneSize ?? '')
 			? saved!.phoneSize!
 			: '1',
