@@ -181,11 +181,8 @@ export function setupToolbar(
 	});
 	applyTrackpad();
 
-	if (touch) refreshBtn.remove();
-	else {
-		fsBtn.remove();
-		refreshBtn.addEventListener('click', hardRefresh);
-	}
+	refreshBtn.addEventListener('click', hardRefresh);
+	if (!touch) fsBtn.remove();
 	if (!document.fullscreenEnabled) fsBtn.style.display = 'none';
 	fsBtn.addEventListener('click', () => {
 		if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
