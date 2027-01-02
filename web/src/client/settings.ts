@@ -267,18 +267,26 @@ export function setupSettings(
 	}
 
 	function setPhoneSize() {
+		const option = (value: string, label: string) =>
+			new Option(`${label} (${resize.size(value).join('×')})`, value);
 		sizes.replaceChildren(
 			group(
-				'跟随手机,转动时横竖自动换',
-				TIMES.map(
-					([v, text]) =>
-						new Option(`${text}(${resize.size(Number(v)).join('×')})`, v)
-				)
-			),
-			group('固定横屏', WIDE.map(sizeOption)),
-			group('固定竖屏', TALL.map(sizeOption))
+				'按屏幕比例调整',
+				FOLLOW_PERCENTAGES.map((n) => option(n + '%', `跟随屏幕 ${n}%`))
+			)
 		);
-		sizes.value = prefs.phoneSize;
+		if (resize.canPick()) {
+			sizes.append(
+				group(
+					'按标准桌面倍数调整',
+					TIMES.map(([v, text]) => option(v, text))
+				),
+				group('固定横屏', WIDE.map(sizeOption)),
+				group('固定竖屏', TALL.map(sizeOption))
+			);
+		} else sizes.append(option('1', '跟随窗口 默认'));
+		sizes.value =
+			resize.canPick() || prefs.phoneSize.endsWith('%') ? prefs.phoneSize : '1';
 	}
 
 	const speed = document.createElement('select');

@@ -49,12 +49,26 @@ export function createResize(app: App) {
 		// Phones may report less height while the keyboard is up, and iPhones even after.
 		else full.h = Math.max(full.h, window.innerHeight);
 	}
-	/** The size that fits this window; on a phone, `times` as much as usual. */
-	function fitting(times = 1): [w: number, h: number] {
+	function fitting(phoneSize = prefs.phoneSize): [w: number, h: number] {
 		let s = override > 0 ? override : scale;
-		if (phoneOnly && isPhone)
-			s = times * Math.max(s, MIN_DESK_SIDE / Math.min(full.w, full.h));
-		else if (!isPhone && prefs.followPercent < 100) {
+		if (isPhone && phoneSize.endsWith('%')) {
+			// Base percentages on the visible screen pixels. The legacy phone
+			// size often already hits the minimum width in portrait.
+			const base = override > 0 ? override : window.devicePixelRatio || 1;
+			s = Math.max(
+				(base * parseInt(phoneSize, 10)) / 100,
+				640 / full.w,
+				480 / full.h
+			);
+		} else if (phoneOnly && isPhone) {
+			if (phoneSize.includes('x')) {
+				const [w, h] = phoneSize.split('x').map(Number);
+				return [w, h];
+			}
+			s =
+				Number(phoneSize) *
+				Math.max(s, MIN_DESK_SIDE / Math.min(full.w, full.h));
+		} else if (!isPhone && prefs.followPercent < 100) {
 			// Stop shrinking both axes together at the server's minimum.
 			s = Math.min(
 				s,
@@ -69,13 +83,7 @@ export function createResize(app: App) {
 			return;
 		if (phoneOnly && !isPhone && !prefs.follow) return;
 		measure();
-		const fixed = prefs.phoneSize.split('x').map(Number);
-		const [w, h] =
-			phoneOnly && isPhone
-				? fixed.length === 2
-					? fixed
-					: fitting(fixed[0])
-				: fitting();
+		const [w, h] = fitting();
 		const key = `${w},${h}`;
 		if (key === last) return;
 		last = key;
@@ -120,11 +128,11 @@ export function createResize(app: App) {
 		claim,
 		/** Whether this viewer may pick the desktop's size. */
 		canPick: () => phoneOnly,
-		canFollow: () => scale > 0 && !isPhone,
-		/** The size that a phone gets for so many times the usual one. */
-		size(times: number): [w: number, h: number] {
-			if (!full.w) measure();
-			const [w, h] = fitting(times);
+		canFollow: () => scale > 0,
+		/** Preview a phone option using the same calculation as send(). */
+		size(phoneSize: string): [w: number, h: number] {
+			measure();
+			const [w, h] = fitting(phoneSize);
 			// As the server rounds it (src/screen.rs).
 			return [w & ~7, h & ~1];
 		},

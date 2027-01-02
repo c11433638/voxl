@@ -758,8 +758,12 @@ status appear in notifications. For reminders after closing the page, use
 In **设置 → 分辨率**, choose **跟随窗口** and a percentage to resize the remote
 desktop with this browser window. At 75%, a desktop that would normally be
 2560 × 1440 becomes 1920 × 1080. The browser remembers the percentage.
-Server limits and video alignment still apply. Fixed sizes and phone controls
-work independently.
+On phones, **跟随屏幕** uses the visible window in device pixels at 100%
+(or the URL scale override). A 1200 × 2400 viewport at 80% requests 960 × 1920
+and switches to 1920 × 960 in landscape. The phone remembers its own selection.
+The scale stops shrinking at the server minimum of 640 × 480 to preserve
+aspect ratio. Video alignment and server limits can change the final size.
+The original phone presets and fixed sizes remain available in phone mode.
 
 **网络画质** remembers a preference per browser. Auto mode uses round-trip time,
 decoder time, queue depth and frame drops to adjust motion quality while the

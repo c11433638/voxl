@@ -18,7 +18,9 @@ function viewer(saved = {}, phone = false, search = '') {
 	let pending;
 	const sent = [];
 	const events = {};
+	const kbd = { dataset: {} };
 	const window = {
+		devicePixelRatio: phone ? 3 : 1,
 		innerWidth: phone ? 400 : 2560,
 		innerHeight: phone ? 800 : 1440,
 		addEventListener(name, fn) {
@@ -45,11 +47,12 @@ function viewer(saved = {}, phone = false, search = '') {
 		},
 	});
 	const resize = client.createResize({
-		kbd: { dataset: {} },
+		kbd,
 		desk: { w: 1920, h: 1080 },
 		send: (msg) => sent.push(msg),
 	});
 	return {
+		kbd,
 		resize,
 		sent,
 		change(w, h) {
@@ -98,4 +101,48 @@ test('phone sizes and held sessions are independent of window percentage', () =>
 	assert.equal(sent.length, 1);
 	resize.hold('turn', false);
 	assert.equal(sent.at(-1), 'sz,1280,720');
+});
+
+test('phone percentages use viewport pixels, remember rotation and ignore keyboard height', () => {
+	const storage = { followPercent: 50 };
+	const { resize, sent, change, kbd } = viewer(storage, true);
+	resize.setup({ scale: 1.5, phone: true });
+	resize.pickPhone('80%');
+	assert.equal(sent.at(-1), 'sz,960,1920');
+	assert.deepEqual([...resize.size('80%')], [960, 1920]);
+	kbd.dataset.soft = '1';
+	change(400, 420);
+	assert.equal(sent.length, 2);
+	delete kbd.dataset.soft;
+	change(800, 400);
+	assert.equal(sent.at(-1), 'sz,1920,960');
+	assert.deepEqual([...resize.size('80%')], [1920, 960]);
+	const next = viewer(storage, true);
+	next.resize.setup({ scale: 1.5, phone: true });
+	assert.deepEqual(next.sent, ['sz,960,1920']);
+	assert.equal(storage.followPercent, 50);
+	resize.pickPhone('1.25');
+	assert.equal(sent.at(-1), 'sz,1600,800');
+	resize.pickPhone('720x1280');
+	change(400, 800);
+	assert.equal(sent.at(-1), 'sz,720,1280');
+});
+
+test('phone percentage limits preserve aspect ratio and preview alignment', () => {
+	const { resize, sent, change } = viewer({ phoneSize: '50%' }, true);
+	resize.setup({ scale: 1, phone: true });
+	assert.equal(sent.at(-1), 'sz,640,1280');
+	change(800, 400);
+	assert.equal(sent.at(-1), 'sz,1200,600');
+	resize.pickPhone('67%');
+	assert.deepEqual([...resize.size('67%')], [1608, 804]);
+	change(400, 800);
+	assert.deepEqual([...resize.size('67%')], [800, 1608]);
+	const other = viewer({ phoneSize: '75%' }, true, '?scale=2.4');
+	other.resize.setup({ scale: 1 });
+	assert.ok(other.resize.canFollow());
+	assert.equal(other.sent.at(-1), 'sz,720,1440');
+	const invalid = viewer({ phoneSize: '101%' }, true);
+	invalid.resize.setup({ scale: 1, phone: true });
+	assert.equal(invalid.sent.at(-1), 'sz,640,1280');
 });

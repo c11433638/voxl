@@ -14,8 +14,7 @@ export interface Prefs {
 	follow: boolean;
 	/** Percentage of the usual desktop size while following the window. */
 	followPercent: number;
-	/** Phones: the desktop's size (resize.ts), "1280x720" or how many times the usual one,
-	 * which has the phone's shape and turns with it. */
+	/** Phones: a viewport percentage, fixed WxH, or legacy desktop multiplier. */
 	phoneSize: string;
 }
 
@@ -39,9 +38,11 @@ function load(): Prefs {
 		follow: !!saved?.follow,
 		followPercent:
 			FOLLOW_PERCENTAGES.find((n) => n === saved?.followPercent) ?? 100,
-		phoneSize: /^\d+(x\d+|\.\d+)?$/.test(saved?.phoneSize ?? '')
-			? saved!.phoneSize!
-			: '1',
+		phoneSize:
+			FOLLOW_PERCENTAGES.some((n) => saved?.phoneSize === n + '%') ||
+			/^\d+(x\d+|\.\d+)?$/.test(saved?.phoneSize ?? '')
+				? saved!.phoneSize!
+				: '1',
 	};
 }
 
