@@ -36,6 +36,8 @@ pub struct Phone {
     moving: Mutex<()>,
     /// Counts requests, so work for one that was overtaken is dropped.
     turn: AtomicU64,
+    /// The original phone request, so a newly opened app can change the floor.
+    requested: Mutex<Option<(u64, (u32, u32))>>,
     /// The desktop's size changed, and the windows have not been drawn afresh since.
     stale: AtomicBool,
     /// Someone looks after windows opened meanwhile.
@@ -58,6 +60,7 @@ impl Phone {
             state: Mutex::new(state),
             moving: Mutex::new(()),
             turn: AtomicU64::new(0),
+            requested: Mutex::new(None),
             stale: AtomicBool::new(false),
             watching: AtomicBool::new(false),
         })
@@ -109,15 +112,25 @@ impl Phone {
 
     fn apply(self: &Arc<Self>, hub: &Arc<Hub>, want: (u32, u32), phone: bool) {
         let turn = self.turn.fetch_add(1, Ordering::SeqCst) + 1;
-        // Windows only need drawing afresh when the desktop's size changes, not each time
-        // someone comes back to the page. A request may overtake the one that changed it.
-        if want != size(hub) {
-            self.stale.store(true, Ordering::SeqCst);
-        }
-        *hub.resize_req.lock() = (want != size(hub)).then_some(want);
-        hub.wake();
         let (me, hub) = (self.clone(), hub.clone());
         std::thread::spawn(move || {
+            let windows = Windows::open(me.display.as_deref());
+            let target = if phone {
+                windows
+                    .as_ref()
+                    .map_or(want, |win| me.target(&hub, win, want))
+            } else {
+                want
+            };
+            {
+                let mut requested = me.requested.lock();
+                if me.turn.load(Ordering::SeqCst) != turn {
+                    return;
+                }
+                *requested = phone.then_some((turn, want));
+                me.request_size(&hub, target);
+            }
+            let want = target;
             let start = Instant::now();
             while size(&hub) != want && start.elapsed() < Duration::from_secs(5) {
                 std::thread::sleep(Duration::from_millis(50));
@@ -128,7 +141,7 @@ impl Phone {
             if me.turn.load(Ordering::SeqCst) != turn {
                 return;
             }
-            let windows = match Windows::open(me.display.as_deref()) {
+            let windows = match windows {
                 Ok(w) => w,
                 Err(e) => return log::warn!("fitting windows: {e}"),
             };
@@ -155,6 +168,22 @@ impl Phone {
                 }
             }
         });
+    }
+
+    fn target(&self, hub: &Hub, windows: &Windows, want: (u32, u32)) -> (u32, u32) {
+        let max = *hub.resize_max.lock();
+        max.map_or(want, |limit| {
+            crate::screen::fit_apps(want, windows.minimum_area(), limit)
+        })
+    }
+
+    fn request_size(&self, hub: &Hub, want: (u32, u32)) {
+        let changed = want != size(hub);
+        if changed {
+            self.stale.store(true, Ordering::SeqCst);
+        }
+        *hub.resize_req.lock() = changed.then_some(want);
+        hub.wake();
     }
 
     fn remember(&self, fitted: Vec<u32>, hidden: Vec<u32>) {
@@ -194,6 +223,7 @@ impl Phone {
         let windows = Windows::open(self.display.as_deref())?;
         // When the last phone was in use, until its changes are being undone.
         let mut used = Some(Instant::now());
+        let mut clients = windows.values(windows.root, "_NET_CLIENT_LIST");
         loop {
             std::thread::sleep(Duration::from_millis(700));
             match viewers(hub) {
@@ -210,6 +240,32 @@ impl Phone {
             }
             // Their marks tell windows apart that got the number of one just closed.
             let new = windows.unfitted();
+            let current = windows.values(windows.root, "_NET_CLIENT_LIST");
+            if current != clients || !new.is_empty() {
+                clients = current;
+                let request = *self.requested.lock();
+                if let Some((turn, want)) = request {
+                    let target = self.target(hub, &windows, want);
+                    if target != size(hub) && self.turn.load(Ordering::SeqCst) == turn {
+                        let _request = self.requested.lock();
+                        if self.turn.load(Ordering::SeqCst) == turn {
+                            self.request_size(hub, target);
+                        }
+                        drop(_request);
+                        let start = Instant::now();
+                        while size(hub) != target
+                            && start.elapsed() < Duration::from_secs(5)
+                            && self.turn.load(Ordering::SeqCst) == turn
+                        {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        if self.turn.load(Ordering::SeqCst) != turn {
+                            continue;
+                        }
+                        windows.refresh(&[]);
+                    }
+                }
+            }
             if new.is_empty() {
                 if !windows.sync() {
                     return Err("the display is gone".into());

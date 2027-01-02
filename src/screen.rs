@@ -27,6 +27,24 @@ pub fn fit_phone(w: u32, h: u32, max: (u32, u32)) -> (u32, u32) {
     fit_with_min(w, h, max, PHONE_MIN)
 }
 
+/// Grow both axes together when a maximized application would be clipped.
+/// Round the limiting edge up before computing its partner, not below the hint.
+pub fn fit_apps(want: (u32, u32), min: (u32, u32), max: (u32, u32)) -> (u32, u32) {
+    let (w, h) = want;
+    if w == 0 || h == 0 || (w >= min.0 && h >= min.1) {
+        return want;
+    }
+    let scale = (min.0.next_multiple_of(8) as f64 / w as f64)
+        .max(min.1.next_multiple_of(2) as f64 / h as f64)
+        .min(max.0 as f64 / w as f64)
+        .min(max.1 as f64 / h as f64);
+    fit_phone(
+        (w as f64 * scale).round() as u32,
+        (h as f64 * scale).round() as u32,
+        max,
+    )
+}
+
 fn fit_with_min(w: u32, h: u32, max: (u32, u32), min: (u32, u32)) -> (u32, u32) {
     // clamp panics when min > max, and with panic = "abort" any viewer's resize
     // request would take the whole server down.
@@ -246,6 +264,16 @@ mod tests {
         assert_eq!(fit_phone(1, 1, max), PHONE_MIN);
         assert_eq!(fit_phone(1, 1, (200, 180)), (200, 180));
         assert_eq!(fit(300, 600, max), (640, 600));
+    }
+
+    #[test]
+    fn phone_application_minimum_preserves_shape() {
+        let max = (2560, 1600);
+        assert_eq!(fit_apps((416, 836), (510, 97), max), (512, 1028));
+        assert_eq!(fit_apps((416, 836), (500, 87), max), (504, 1012));
+        assert_eq!(fit_apps((416, 836), (240, 240), max), (416, 836));
+        assert_eq!(fit_apps((800, 400), (500, 481), max), (960, 482));
+        assert_eq!(fit_apps((416, 836), (4096, 4096), max), (792, 1600));
     }
 
     #[test]

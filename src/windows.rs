@@ -254,6 +254,34 @@ impl Windows {
             .collect()
     }
 
+    /// Minimum client area for resizable applications, excluding dialogs, panels
+    /// and fixed-size utilities. Never rewrite the application's own size hints.
+    pub fn minimum_area(&self) -> (u32, u32) {
+        use x11rb::properties::WmSizeHints;
+        let mut min = (0, 0);
+        for (id, _) in self.ordinary() {
+            let Some(hints) = WmSizeHints::get_normal_hints(&self.conn, id)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .flatten()
+            else {
+                continue;
+            };
+            if let Some((w, h)) = hints.min_size {
+                if Some((w, h)) == hints.max_size {
+                    continue;
+                }
+                if (1..=4096).contains(&w) {
+                    min.0 = min.0.max(w as u32);
+                }
+                if (1..=4096).contains(&h) {
+                    min.1 = min.1.max(h as u32);
+                }
+            }
+        }
+        min
+    }
+
     /// Maximizes ordinary windows; returns the ones that were not already.
     pub fn fit(&self) -> Vec<u32> {
         self.fit_some(&self.values(self.root, "_NET_CLIENT_LIST"))

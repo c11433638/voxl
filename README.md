@@ -762,7 +762,10 @@ On phones, **跟随屏幕** offers 25%, 33%, 40%, 50%, 60%, 67% and 75% of the
 visible window in device pixels (or the URL scale override). At 40%, a
 1200 × 2400 viewport requests 480 × 960 and switches to 960 × 480 in landscape.
 The phone remembers its own selection. Previous choices above 75% use 75%.
-Linux phone mode allows either side down to 240 pixels. Regular resize mode
+Linux phone mode allows either side down to 240 pixels. If a resizable app
+requires more space, Voxl expands both dimensions together to fit its minimum
+size. The selected percentage stays saved and the menu shows the actual size.
+Closing the larger app lets the desktop shrink again. Regular resize mode
 keeps the 640 × 480 minimum. Video alignment may adjust the final size.
 Phone mode also offers fixed portrait and landscape sizes. Previously saved
 phone multipliers migrate to the closest available percentage.

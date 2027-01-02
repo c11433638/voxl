@@ -233,7 +233,10 @@ export function setupSettings(
 
 	const sizes = document.createElement('select');
 	sizes.addEventListener('change', () => {
-		if (resize.isPhone) return resize.pickPhone(sizes.value);
+		if (resize.isPhone) {
+			resize.pickPhone(sizes.value);
+			return setPhoneSize();
+		}
 		if (sizes.value.includes('x')) {
 			const [w, h] = sizes.value.split('x').map(Number);
 			resize.pick([w, h]);
@@ -271,8 +274,14 @@ export function setupSettings(
 				'按屏幕比例调整',
 				PHONE_PERCENTAGES.map((n) => {
 					const value = n + '%';
+					const [w, h] = resize.size(value);
+					const actual =
+						value === prefs.phoneSize &&
+						app.desk.w &&
+						app.desk.h &&
+						(app.desk.w !== w || app.desk.h !== h);
 					return new Option(
-						`跟随屏幕 ${value} (${resize.size(value).join('×')})`,
+						`跟随屏幕 ${value} (${actual ? '实际 ' + app.desk.w + '×' + app.desk.h : w + '×' + h})`,
 						value
 					);
 				})
