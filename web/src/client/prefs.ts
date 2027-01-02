@@ -40,7 +40,7 @@ function load(): Prefs {
 			FOLLOW_PERCENTAGES.find((n) => n === saved?.followPercent) ?? 100,
 		phoneSize:
 			FOLLOW_PERCENTAGES.some((n) => saved?.phoneSize === n + '%') ||
-			/^\d+(x\d+|\.\d+)?$/.test(saved?.phoneSize ?? '')
+			/^(?:\d+x\d+|1|1\.25|1\.5|2)$/.test(saved?.phoneSize ?? '')
 				? saved!.phoneSize!
 				: '1',
 	};

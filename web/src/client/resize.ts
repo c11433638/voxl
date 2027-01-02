@@ -3,7 +3,7 @@
 // the window changes size (sidebar drags, fullscreen, rotating a tablet).
 import { cmd } from '../protocol';
 import type { App } from './app';
-import { prefs, savePrefs } from './prefs';
+import { FOLLOW_PERCENTAGES, prefs, savePrefs } from './prefs';
 
 const DEBOUNCE_MS = 250;
 /** So long after asking, a new size is still the one asked for. */
@@ -51,24 +51,15 @@ export function createResize(app: App) {
 	}
 	function fitting(phoneSize = prefs.phoneSize): [w: number, h: number] {
 		let s = override > 0 ? override : scale;
-		if (isPhone && phoneSize.endsWith('%')) {
-			// Base percentages on the visible screen pixels. The legacy phone
-			// size often already hits the minimum width in portrait.
-			const base = override > 0 ? override : window.devicePixelRatio || 1;
-			s = Math.max(
-				(base * parseInt(phoneSize, 10)) / 100,
-				640 / full.w,
-				480 / full.h
-			);
-		} else if (phoneOnly && isPhone) {
-			if (phoneSize.includes('x')) {
+		if (isPhone) {
+			if (phoneOnly && phoneSize.includes('x')) {
 				const [w, h] = phoneSize.split('x').map(Number);
 				return [w, h];
 			}
-			s =
-				Number(phoneSize) *
-				Math.max(s, MIN_DESK_SIDE / Math.min(full.w, full.h));
-		} else if (!isPhone && prefs.followPercent < 100) {
+			const base = override > 0 ? override : window.devicePixelRatio || 1;
+			const percent = phoneSize.endsWith('%') ? parseInt(phoneSize, 10) : 100;
+			s = Math.max((base * percent) / 100, 640 / full.w, 480 / full.h);
+		} else if (prefs.followPercent < 100) {
 			// Stop shrinking both axes together at the server's minimum.
 			s = Math.min(
 				s,
@@ -77,12 +68,36 @@ export function createResize(app: App) {
 		}
 		return [Math.round(full.w * s), Math.round(full.h * s)];
 	}
+	/** Convert saved desktop multipliers once, using the closest achievable width. */
+	function migratePhoneSize() {
+		const multiplier = Number(prefs.phoneSize);
+		if (
+			!isPhone ||
+			!multiplier ||
+			!scale ||
+			!window.innerWidth ||
+			!window.innerHeight
+		)
+			return;
+		measure();
+		const base = override > 0 ? override : scale;
+		const oldScale = phoneOnly
+			? multiplier * Math.max(base, MIN_DESK_SIDE / Math.min(full.w, full.h))
+			: base;
+		const width = full.w * oldScale;
+		const distance = (n: number) => Math.abs(fitting(n + '%')[0] - width);
+		const nearest = FOLLOW_PERCENTAGES.reduce((best, n) =>
+			distance(n) <= distance(best) ? n : best
+		);
+		savePrefs({ phoneSize: nearest + '%' });
+	}
 	function send() {
 		if (document.querySelector('dialog.local-sheet[open]')) return;
 		if (held.size || !scale || !window.innerWidth || !window.innerHeight)
 			return;
 		if (phoneOnly && !isPhone && !prefs.follow) return;
 		measure();
+		migratePhoneSize();
 		const [w, h] = fitting();
 		const key = `${w},${h}`;
 		if (key === last) return;
@@ -94,6 +109,7 @@ export function createResize(app: App) {
 	function setup(cfg: { scale: number; phone?: boolean } | undefined) {
 		scale = cfg?.scale ?? 0;
 		phoneOnly = !!cfg?.phone;
+		migratePhoneSize();
 		// Everyone gets a hello when the desktop changes size. Answering those would make
 		// a phone and a desktop browser undo each other's change forever.
 		const size = `${app.desk.w}x${app.desk.h}`;

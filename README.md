@@ -763,7 +763,8 @@ On phones, **跟随屏幕** uses the visible window in device pixels at 100%
 and switches to 1920 × 960 in landscape. The phone remembers its own selection.
 The scale stops shrinking at the server minimum of 640 × 480 to preserve
 aspect ratio. Video alignment and server limits can change the final size.
-The original phone presets and fixed sizes remain available in phone mode.
+Phone mode also offers fixed portrait and landscape sizes. Previously saved
+phone multipliers migrate to the closest available percentage.
 
 **网络画质** remembers a preference per browser. Auto mode uses round-trip time,
 decoder time, queue depth and frame drops to adjust motion quality while the

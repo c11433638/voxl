@@ -91,13 +91,6 @@ const SIZES: [w: number, h: number][] = [
 	[1920, 1200],
 	[2560, 1440],
 ];
-/** For phones: how many times the usual size, which turns with the phone, and fixed ones. */
-const TIMES: [times: string, text: string][] = [
-	['1', '标准'],
-	['1.25', '内容多一些'],
-	['1.5', '内容更多'],
-	['2', '内容最多'],
-];
 const WIDE = ['1280x720', '1600x900', '1920x1080'];
 const TALL = ['720x1280', '900x1600', '1080x1920'];
 
@@ -267,26 +260,27 @@ export function setupSettings(
 	}
 
 	function setPhoneSize() {
-		const option = (value: string, label: string) =>
-			new Option(`${label} (${resize.size(value).join('×')})`, value);
 		sizes.replaceChildren(
 			group(
 				'按屏幕比例调整',
-				FOLLOW_PERCENTAGES.map((n) => option(n + '%', `跟随屏幕 ${n}%`))
+				FOLLOW_PERCENTAGES.map((n) => {
+					const value = n + '%';
+					return new Option(
+						`跟随屏幕 ${value} (${resize.size(value).join('×')})`,
+						value
+					);
+				})
 			)
 		);
-		if (resize.canPick()) {
+		if (resize.canPick())
 			sizes.append(
-				group(
-					'按标准桌面倍数调整',
-					TIMES.map(([v, text]) => option(v, text))
-				),
 				group('固定横屏', WIDE.map(sizeOption)),
 				group('固定竖屏', TALL.map(sizeOption))
 			);
-		} else sizes.append(option('1', '跟随窗口 默认'));
 		sizes.value =
-			resize.canPick() || prefs.phoneSize.endsWith('%') ? prefs.phoneSize : '1';
+			resize.canPick() || prefs.phoneSize.endsWith('%')
+				? prefs.phoneSize
+				: '100%';
 	}
 
 	const speed = document.createElement('select');
