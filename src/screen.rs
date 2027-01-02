@@ -12,18 +12,27 @@ use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
-/// Smallest desktop a client may ask for.
+/// Minimum for regular desktop requests.
 pub const MIN: (u32, u32) = (640, 480);
+const PHONE_MIN: (u32, u32) = (240, 240);
 
 /// A size the screen can take: within [MIN, max], width a multiple of 8 and height
 /// even (4:2:0 video), rounding down. Where the screen's maximum is below MIN (an
 /// Xvfb started at 800x450), that side stays at the maximum.
 pub fn fit(w: u32, h: u32, max: (u32, u32)) -> (u32, u32) {
+    fit_with_min(w, h, max, MIN)
+}
+
+pub fn fit_phone(w: u32, h: u32, max: (u32, u32)) -> (u32, u32) {
+    fit_with_min(w, h, max, PHONE_MIN)
+}
+
+fn fit_with_min(w: u32, h: u32, max: (u32, u32), min: (u32, u32)) -> (u32, u32) {
     // clamp panics when min > max, and with panic = "abort" any viewer's resize
     // request would take the whole server down.
     (
-        w.clamp(MIN.0.min(max.0), max.0) & !7,
-        h.clamp(MIN.1.min(max.1), max.1) & !1,
+        w.clamp(min.0.min(max.0), max.0) & !7,
+        h.clamp(min.1.min(max.1), max.1) & !1,
     )
 }
 
@@ -96,12 +105,10 @@ impl Screen {
         self.max
     }
 
-    pub fn fit(&self, w: u32, h: u32) -> (u32, u32) {
-        fit(w, h, self.max)
-    }
-
     pub fn resize(&mut self, w: u32, h: u32) -> Result<(), String> {
-        let (w, h) = self.fit(w, h);
+        // Requests already have their viewer-specific minimum applied in server.rs.
+        // Recheck hardware bounds without enlarging a small phone viewport.
+        let (w, h) = fit_phone(w, h, self.max);
         let geometry = self
             .conn
             .get_geometry(self.root)
@@ -229,6 +236,16 @@ mod tests {
         assert_eq!(fit(1921, 1081, max), (1920, 1080));
         assert_eq!(fit(100, 100, max), MIN);
         assert_eq!(fit(9999, 9999, max), max);
+    }
+
+    #[test]
+    fn phone_sizes_keep_small_portrait_and_landscape_modes() {
+        let max = (2560, 1600);
+        assert_eq!(fit_phone(300, 600, max), (296, 600));
+        assert_eq!(fit_phone(600, 300, max), (600, 300));
+        assert_eq!(fit_phone(1, 1, max), PHONE_MIN);
+        assert_eq!(fit_phone(1, 1, (200, 180)), (200, 180));
+        assert_eq!(fit(300, 600, max), (640, 600));
     }
 
     #[test]

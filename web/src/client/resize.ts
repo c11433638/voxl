@@ -3,7 +3,7 @@
 // the window changes size (sidebar drags, fullscreen, rotating a tablet).
 import { cmd } from '../protocol';
 import type { App } from './app';
-import { FOLLOW_PERCENTAGES, prefs, savePrefs } from './prefs';
+import { PHONE_PERCENTAGES, prefs, savePrefs } from './prefs';
 
 const DEBOUNCE_MS = 250;
 /** So long after asking, a new size is still the one asked for. */
@@ -57,8 +57,12 @@ export function createResize(app: App) {
 				return [w, h];
 			}
 			const base = override > 0 ? override : window.devicePixelRatio || 1;
-			const percent = phoneSize.endsWith('%') ? parseInt(phoneSize, 10) : 100;
-			s = Math.max((base * percent) / 100, 640 / full.w, 480 / full.h);
+			const percent = phoneSize.endsWith('%') ? parseInt(phoneSize, 10) : 75;
+			// Linux phone mode accepts smaller desktops than regular resize mode.
+			const minimum = phoneOnly
+				? 240 / Math.min(full.w, full.h)
+				: Math.max(640 / full.w, 480 / full.h);
+			s = Math.max((base * percent) / 100, minimum);
 		} else if (prefs.followPercent < 100) {
 			// Stop shrinking both axes together at the server's minimum.
 			s = Math.min(
@@ -86,7 +90,7 @@ export function createResize(app: App) {
 			: base;
 		const width = full.w * oldScale;
 		const distance = (n: number) => Math.abs(fitting(n + '%')[0] - width);
-		const nearest = FOLLOW_PERCENTAGES.reduce((best, n) =>
+		const nearest = PHONE_PERCENTAGES.reduce((best, n) =>
 			distance(n) <= distance(best) ? n : best
 		);
 		savePrefs({ phoneSize: nearest + '%' });

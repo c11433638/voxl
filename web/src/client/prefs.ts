@@ -21,6 +21,7 @@ export interface Prefs {
 /** The key the first version of the wheel settings used; the rest joined them there. */
 const KEY = 'voxl-wheel';
 export const FOLLOW_PERCENTAGES = [100, 90, 80, 75, 67, 60, 50];
+export const PHONE_PERCENTAGES = [75, 67, 60, 50, 40, 33, 25];
 export const SPEEDS = [0.5, 1, 2, 3];
 
 function load(): Prefs {
@@ -38,9 +39,10 @@ function load(): Prefs {
 		follow: !!saved?.follow,
 		followPercent:
 			FOLLOW_PERCENTAGES.find((n) => n === saved?.followPercent) ?? 100,
-		phoneSize:
-			FOLLOW_PERCENTAGES.some((n) => saved?.phoneSize === n + '%') ||
-			/^(?:\d+x\d+|1|1\.25|1\.5|2)$/.test(saved?.phoneSize ?? '')
+		phoneSize: ['80%', '90%', '100%'].includes(saved?.phoneSize ?? '')
+			? '75%'
+			: PHONE_PERCENTAGES.some((n) => saved?.phoneSize === n + '%') ||
+				  /^(?:\d+x\d+|1|1\.25|1\.5|2)$/.test(saved?.phoneSize ?? '')
 				? saved!.phoneSize!
 				: '1',
 	};

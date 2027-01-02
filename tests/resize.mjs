@@ -95,7 +95,7 @@ test('server scale, URL override, invalid preference and small windows', () => {
 test('phone sizes and held sessions are independent of window percentage', () => {
 	const { resize, sent } = viewer({ followPercent: 50, phoneSize: '1' }, true);
 	resize.setup({ scale: 1, phone: true });
-	assert.deepEqual(sent, ['sz,640,1280']);
+	assert.deepEqual(sent, ['sz,600,1200']);
 	resize.hold('turn', true);
 	resize.pickPhone('1280x720');
 	assert.equal(sent.length, 1);
@@ -107,19 +107,19 @@ test('phone percentages use viewport pixels, remember rotation and ignore keyboa
 	const storage = { followPercent: 50 };
 	const { resize, sent, change, kbd } = viewer(storage, true);
 	resize.setup({ scale: 1.5, phone: true });
-	resize.pickPhone('80%');
-	assert.equal(sent.at(-1), 'sz,960,1920');
-	assert.deepEqual([...resize.size('80%')], [960, 1920]);
+	resize.pickPhone('60%');
+	assert.equal(sent.at(-1), 'sz,720,1440');
+	assert.deepEqual([...resize.size('60%')], [720, 1440]);
 	kbd.dataset.soft = '1';
 	change(400, 420);
 	assert.equal(sent.length, 2);
 	delete kbd.dataset.soft;
 	change(800, 400);
-	assert.equal(sent.at(-1), 'sz,1920,960');
-	assert.deepEqual([...resize.size('80%')], [1920, 960]);
+	assert.equal(sent.at(-1), 'sz,1440,720');
+	assert.deepEqual([...resize.size('60%')], [1440, 720]);
 	const next = viewer(storage, true);
 	next.resize.setup({ scale: 1.5, phone: true });
-	assert.deepEqual(next.sent, ['sz,960,1920']);
+	assert.deepEqual(next.sent, ['sz,720,1440']);
 	assert.equal(storage.followPercent, 50);
 	resize.pickPhone('720x1280');
 	change(400, 800);
@@ -129,7 +129,7 @@ test('phone percentages use viewport pixels, remember rotation and ignore keyboa
 test('phone percentage limits preserve aspect ratio and preview alignment', () => {
 	const { resize, sent, change } = viewer({ phoneSize: '50%' }, true);
 	resize.setup({ scale: 1, phone: true });
-	assert.equal(sent.at(-1), 'sz,640,1280');
+	assert.equal(sent.at(-1), 'sz,600,1200');
 	change(800, 400);
 	assert.equal(sent.at(-1), 'sz,1200,600');
 	resize.pickPhone('67%');
@@ -142,17 +142,17 @@ test('phone percentage limits preserve aspect ratio and preview alignment', () =
 	assert.equal(other.sent.at(-1), 'sz,720,1440');
 	const invalid = viewer({ phoneSize: '101%' }, true);
 	invalid.resize.setup({ scale: 1, phone: true });
-	assert.equal(invalid.sent.at(-1), 'sz,640,1280');
+	assert.equal(invalid.sent.at(-1), 'sz,600,1200');
 });
 
 test('legacy phone multipliers migrate once, fixed sizes and percentages stay put', () => {
 	for (const [oldSize, expected] of [
 		['1', '50%'],
 		['1.25', '67%'],
-		['1.5', '80%'],
-		['2', '100%'],
+		['1.5', '75%'],
+		['2', '75%'],
 		['720x1280', '720x1280'],
-		['90%', '90%'],
+		['40%', '40%'],
 	]) {
 		const storage = { phoneSize: oldSize };
 		const first = viewer(storage, true);
@@ -165,4 +165,25 @@ test('legacy phone multipliers migrate once, fixed sizes and percentages stay pu
 		assert.equal(storage.phoneSize, expected);
 		assert.equal(next.sent[0], first.sent[0]);
 	}
+});
+
+test('phone scale covers 25–75% independently of desktop preferences', () => {
+	for (const percent of [25, 33, 40, 50, 60, 67, 75]) {
+		const storage = { phoneSize: percent + '%', followPercent: 100 };
+		const { resize, sent, change } = viewer(storage, true);
+		resize.setup({ scale: 1.5, phone: true });
+		assert.equal(sent.at(-1), `sz,${12 * percent},${24 * percent}`);
+		change(800, 400);
+		assert.equal(sent.at(-1), `sz,${24 * percent},${12 * percent}`);
+		assert.equal(storage.followPercent, 100);
+	}
+	for (const old of ['80%', '90%', '100%']) {
+		const { resize, sent } = viewer({ phoneSize: old }, true);
+		resize.setup({ scale: 1.5, phone: true });
+		assert.deepEqual(sent, ['sz,900,1800']);
+	}
+	const small = viewer({ phoneSize: '25%' }, true, '?scale=1');
+	small.resize.setup({ scale: 1, phone: true });
+	assert.equal(small.sent.at(-1), 'sz,240,480');
+	assert.deepEqual([...small.resize.size('25%')], [240, 480]);
 });

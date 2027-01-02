@@ -14,7 +14,13 @@ import type { Keyboard, Modifier } from './keyboard';
 import { createLogins } from './logins';
 import { placeBeside } from './movable';
 import { notice } from './notice';
-import { FOLLOW_PERCENTAGES, prefs, savePrefs, SPEEDS } from './prefs';
+import {
+	FOLLOW_PERCENTAGES,
+	PHONE_PERCENTAGES,
+	prefs,
+	savePrefs,
+	SPEEDS,
+} from './prefs';
 import { canPush, type Push } from './push';
 import type { createResize } from './resize';
 import type { Routes } from './routes';
@@ -263,7 +269,7 @@ export function setupSettings(
 		sizes.replaceChildren(
 			group(
 				'按屏幕比例调整',
-				FOLLOW_PERCENTAGES.map((n) => {
+				PHONE_PERCENTAGES.map((n) => {
 					const value = n + '%';
 					return new Option(
 						`跟随屏幕 ${value} (${resize.size(value).join('×')})`,
@@ -280,7 +286,7 @@ export function setupSettings(
 		sizes.value =
 			resize.canPick() || prefs.phoneSize.endsWith('%')
 				? prefs.phoneSize
-				: '100%';
+				: '75%';
 	}
 
 	const speed = document.createElement('select');

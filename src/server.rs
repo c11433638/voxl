@@ -1104,12 +1104,12 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 num::<u32>(&mut it),
                 *s.hub.resize_max.lock(),
             ) {
-                let want = crate::screen::fit(w, h, max);
                 #[cfg(target_os = "linux")]
                 if let Some(p) = &s.phone {
                     c.phone.store(true, Ordering::Relaxed);
-                    return p.enter(&s.hub, want);
+                    return p.enter(&s.hub, crate::screen::fit_phone(w, h, max));
                 }
+                let want = crate::screen::fit(w, h, max);
                 let current = (
                     s.hub.width.load(Ordering::Relaxed),
                     s.hub.height.load(Ordering::Relaxed),
